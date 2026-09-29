@@ -1,0 +1,118 @@
+{
+  "id": null,
+  "uid": "instagram-api",
+  "title": "Instagram API — operações",
+  "schemaVersion": 39,
+  "version": 2,
+  "editable": true,
+  "refresh": "5s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "tags": [
+    "instagram",
+    "logs"
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "level",
+        "label": "Nível",
+        "type": "custom",
+        "query": "info,warn,error,fatal,debug",
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        }
+      },
+      {
+        "name": "job",
+        "label": "Job ou requisição",
+        "type": "textbox",
+        "current": {
+          "text": "",
+          "value": ""
+        }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Eventos por nível",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 7
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "instagram-loki"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (level) (count_over_time({service=\"instagram-api\"}[1m]))",
+          "legendFormat": "{{level}}"
+        }
+      ],
+      "description": "Quantidade de linhas de log por minuto. Não representa requisições ao Instagram nem postagens únicas."
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Capturas persistidas e trabalhos concluídos",
+      "description": "capture_committed confirma transação no banco; job_completed confirma conclusão. Inclui observações repetidas, não apenas novos registros.",
+      "gridPos": {
+        "x": 0,
+        "y": 7,
+        "w": 24,
+        "h": 7
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "instagram-loki"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (event) (count_over_time({service=\"instagram-api\"} | json | event=~\"capture_committed|job_completed\" [1m]))",
+          "legendFormat": "{{event}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "logs",
+      "title": "Sucessos, erros e tentativas",
+      "gridPos": {
+        "x": 0,
+        "y": 14,
+        "w": 24,
+        "h": 18
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "instagram-loki"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{service=\"instagram-api\",level=~\"$level\"} |= \"$job\" | json"
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "showLabels": false,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending",
+        "enableLogDetails": true
+      }
+    }
+  ]
+}

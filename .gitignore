@@ -1,0 +1,16 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+data/
+browser-profile/
+*.har
+*.dump
+*.pem
+*.key
+*.log
+.DS_Store
+playwright-report/
+._*
+__pycache__/

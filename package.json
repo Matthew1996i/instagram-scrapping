@@ -1,0 +1,41 @@
+{
+  "name": "instagram-api",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/main.js",
+    "docker:up": "sh scripts/docker-up.sh",
+    "dev": "tsx watch src/main.ts",
+    "login": "tsx scripts/login.ts",
+    "import:cookies": "tsx scripts/import-cookies.ts",
+    "import:clipboard": "tsx scripts/import-clipboard.ts",
+    "test": "NODE_ENV=test node --import tsx --test test/*.test.ts",
+    "test:browser": "NODE_ENV=test node --import tsx --test test/*.browser.ts",
+    "test:integration": "docker compose run --rm --no-deps -T -e NODE_ENV=test -v ./test:/tests:ro instagram-api node --test /tests/persistence.integration.cjs"
+  },
+  "dependencies": {
+    "@nestjs/common": "^11.0.0",
+    "@nestjs/core": "^11.0.0",
+    "@nestjs/platform-express": "^11.0.0",
+    "bullmq": "^6.3.9",
+    "dotenv": "^16.0.0",
+    "ioredis": "^6.0.0",
+    "patchright": "1.63.0",
+    "pg": "^8.23.0",
+    "pino": "^10.3.1",
+    "playwright": "1.63.0",
+    "reflect-metadata": "^0.2.0",
+    "rotating-file-stream": "^3.2.10",
+    "rxjs": "^7.8.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/pg": "^8.23.1",
+    "tsx": "^4.0.0",
+    "typescript": "^5.0.0"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

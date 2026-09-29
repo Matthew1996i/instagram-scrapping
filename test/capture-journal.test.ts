@@ -1,0 +1,33 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { CaptureJournal, type CaptureEvent } from '../src/capture-journal';
+
+test('retains captured posts on DB failure and recovers them after a process restart', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'instagram-journal-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const journal = new CaptureJournal(directory, async () => { throw new Error('db down'); });
+  const posts = [{ shortcode: 'ABC123', type: 'post', url: 'https://www.instagram.com/p/ABC123/' }];
+  await assert.rejects(journal.save('links', 'profile:test', posts));
+  assert.equal((await readdir(directory)).length, 1);
+  const recovered: CaptureEvent[] = [];
+  const restarted = new CaptureJournal(directory, async (event) => { recovered.push(event); });
+  assert.equal(await restarted.replay(), 1);
+  assert.deepEqual(recovered[0].payload, posts);
+  assert.equal((await readdir(directory)).length, 0);
+  assert.equal(await restarted.replay(), 0);
+});
+
+test('recovers a fully written temporary capture and preserves incomplete files for inspection', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'instagram-journal-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const event: CaptureEvent = { id: randomUUID(), kind: 'links', source: 'feed', capturedAt: new Date().toISOString(), payload: [] };
+  await writeFile(join(directory, `${event.id}.json.tmp`), JSON.stringify(event));
+  await writeFile(join(directory, `${randomUUID()}.json.tmp`), '{');
+  const journal = new CaptureJournal(directory, async () => undefined);
+  assert.equal(await journal.replay(), 1);
+  assert.equal((await readdir(directory)).length, 1);
+});
