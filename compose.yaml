@@ -1,24 +1,4 @@
 services:
-  sms-api:
-    profiles: [containerized-app]
-    build: ./sms-service
-    restart: unless-stopped
-    read_only: true
-    environment:
-      API_KEY: ${API_KEY:?Set API_KEY in .env}
-      TELNYX_PUBLIC_KEY: ${TELNYX_PUBLIC_KEY:-}
-      TELNYX_WEBHOOK_TOKEN: ${TELNYX_WEBHOOK_TOKEN:-}
-      TELNYX_PHONE_NUMBER: ${TELNYX_PHONE_NUMBER:-}
-      TELNYX_INBOX_FILE: /app/data/telnyx-messages.jsonl
-    ports:
-      - "127.0.0.1:3003:3003"
-    volumes:
-      - sms_data:/app/data
-    healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3003/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
   metrics-web:
     profiles: [containerized-app]
     build: ./web
@@ -211,7 +191,6 @@ services:
       timeout: 5s
       retries: 10
 volumes:
-  sms_data:
   browser_profile:
   mongo_data:
   redis_data:

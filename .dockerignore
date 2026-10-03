@@ -6,3 +6,5 @@ data
 ._*
 **/._*
 .DS_Store
+sms-service
+docs/sms-service.md

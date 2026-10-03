@@ -1,7 +1,5 @@
 # Instagram API — monitoramento
 
-O microserviço local para testar números públicos e ler SMS está documentado em [docs/sms-service.md](docs/sms-service.md).
-
 ## Painel de métricas
 
 O painel Next.js fica em `http://127.0.0.1:3002`. Suba somente a infraestrutura com
