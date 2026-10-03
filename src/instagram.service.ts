@@ -23,6 +23,7 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
   private readonly session = new InstagramSession(this.options, {}, this.pacer);
   private readonly accountSessions = new Map<string, InstagramSession>();
   private readonly accountContext = new AsyncLocalStorage<string>();
+  private readonly profileInfoCache = new Map<string, { expiresAt: number; payload: Promise<Record<string, any>> }>();
   private readonly logger = new Logger(InstagramService.name);
   private timer?: NodeJS.Timeout;
 
@@ -41,6 +42,23 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
   private withApi<Result>(extract: (api: InstagramApi) => Promise<Result>): Promise<Result> {
     const account = this.accountContext.getStore();
     return (account ? this.accountSession(account) : this.session).runApi(extract);
+  }
+
+  private withMetricsApi<Result>(extract: (api: InstagramApi) => Promise<Result>): Promise<Result> {
+    const account = this.accountContext.getStore();
+    return (account ? this.accountSession(account) : this.session).runMetricsApi(extract);
+  }
+
+  private profileInfo(api: InstagramApi, username: string): Promise<Record<string, any>> {
+    const key = `${this.accountContext.getStore() ?? 'default'}:${username}`;
+    const cached = this.profileInfoCache.get(key);
+    if (cached && cached.expiresAt > Date.now()) return cached.payload;
+    const payload = api.json(`/api/v1/users/web_profile_info/?username=${encodeURIComponent(username)}`);
+    this.profileInfoCache.set(key, { payload, expiresAt: Date.now() + 10_000 });
+    void payload.catch(() => {
+      if (this.profileInfoCache.get(key)?.payload === payload) this.profileInfoCache.delete(key);
+    });
+    return payload;
   }
 
   private withPage<T>(url: string, extract: (page: Page) => Promise<T>, observe?: (page: Page) => void,
@@ -99,7 +117,7 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
     const username = validateUsername(rawUsername);
     const limit = this.parseLimit(rawLimit, 50, 2000);
     return this.withApi(async api => {
-      const payload = await api.json(`/api/v1/users/web_profile_info/?username=${encodeURIComponent(username)}`);
+      const payload = await this.profileInfo(api, username);
       const user = profileUser(payload);
       const details = profileDetails(payload, username);
       const userId = identifier(user.pk ?? user.id);
@@ -148,8 +166,8 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
 
   async metrics(rawUsername: string) {
     const username = validateUsername(rawUsername);
-    return this.withApi(async api => {
-      const payload = await api.json(`/api/v1/users/web_profile_info/?username=${encodeURIComponent(username)}`);
+    return this.withMetricsApi(async api => {
+      const payload = await this.profileInfo(api, username);
       const counts = profileCounts(payload, username);
       const user = profileUser(payload);
       if (counts.followers === null || counts.following === null) throw new ContentUnavailable('profile_counts_not_exposed');

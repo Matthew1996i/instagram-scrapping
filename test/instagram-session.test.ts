@@ -146,6 +146,45 @@ test('uses existing cookies without submitting credentials, and logs in again on
   assert.equal(f.count().loginCount, 1);
 });
 
+test('metrics HTTP runner completes alongside a long collection and shares account cooldown', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'instagram-metrics-runner-test-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const sessionFile = join(dir, 'session.json');
+  const storage = { cookies: [{ name: 'sessionid', value: 'test-session', domain: '.instagram.com',
+    path: '/', expires: -1, httpOnly: true, secure: true, sameSite: 'Lax' as const }], origins: [] };
+  await writeFile(sessionFile, JSON.stringify(storage));
+  const options = { ...sessionOptions({}), sessionFile, delayMs: 1, httpDelayMs: 1 };
+  let contexts = 0;
+  const runtime = { http: async () => {
+    contexts++;
+    return { storageState: async () => storage, get: async () => ({
+      headers: () => ({ 'content-type': 'application/json' }), status: () => 200,
+      json: async () => ({ status: 'ok', followers: 123 }), dispose: async () => undefined,
+    }), dispose: async () => undefined } as unknown as import('playwright').APIRequestContext;
+  } };
+  const session = new InstagramSession(options, runtime);
+  t.after(() => session.close());
+  let release!: () => void;
+  let collectionStarted!: () => void;
+  const started = new Promise<void>(resolve => { collectionStarted = resolve; });
+  const collection = session.runApi(async () => {
+    collectionStarted();
+    await new Promise<void>(resolve => { release = resolve; });
+    return 'collected';
+  });
+  await started;
+  const metric = await session.runMetricsApi(api => api.json('/api/v1/users/web_profile_info/?username=example'));
+  assert.equal(metric.followers, 123);
+  assert.equal(contexts, 2);
+  await assert.rejects(session.runMetricsApi(async () => {
+    throw new AuthFailure('instagram_rate_limited');
+  }), reason('instagram_rate_limited'));
+  release();
+  assert.equal(await collection, 'collected');
+  assert.equal(session.status().state, 'cooldown');
+  assert.equal(session.status().lastError, 'instagram_rate_limited');
+});
+
 test('login redirect with a stale cookie triggers one relogin and replays the operation', async (t) => {
   const f = await fixture(t, true);
   f.redirect();

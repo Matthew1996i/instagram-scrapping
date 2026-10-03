@@ -3,6 +3,7 @@ import { chromium as playwrightChromium, request, type APIRequestContext, type B
 import { chromium } from 'patchright';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
 import { positiveInteger } from './config';
 import { AuthFailure, authException, SessionExpired } from './auth-errors';
@@ -110,7 +111,7 @@ export class InstagramSession {
 
   private async writeJson(file: string, value: unknown): Promise<void> {
     await mkdir(dirname(file), { recursive: true });
-    const temp = `${file}.tmp`;
+    const temp = `${file}.${randomUUID()}.tmp`;
     await writeFile(temp, JSON.stringify(value), { mode: 0o600 });
     await rename(temp, file);
   }
@@ -161,6 +162,9 @@ export class InstagramSession {
   }
 
   private async fail(error: AuthFailure): Promise<never> {
+    if (error.code === 'instagram_rate_limited' && this.failure.reason === error.code &&
+      this.failure.nextRetryAt && Date.parse(this.failure.nextRetryAt) > this.runtime.now())
+      throw authException(error.code, error.challenge, this.failure.nextRetryAt);
     const failures = this.failure.failures + 1;
     const rateLimited = error.code === 'instagram_rate_limited';
     const requestFailed = error.code === 'instagram_request_failed';
@@ -253,6 +257,10 @@ export class InstagramSession {
   private async accept(context: Pick<BrowserContext, 'storageState'>): Promise<void> {
     try {
       await this.writeJson(this.options.sessionFile, await context.storageState());
+      // An in-flight collection may finish after the independent metrics request hit a limit.
+      // Keep the account cooldown until its deadline in that case.
+      if (this.failure.reason === 'instagram_rate_limited' && this.failure.nextRetryAt &&
+        Date.parse(this.failure.nextRetryAt) > this.runtime.now()) return;
       await this.writeJson(this.stateFile, { ...emptyFailure(), rateLimitFailures: this.failure.rateLimitFailures });
     } catch { throw new AuthFailure('session_storage_failed', undefined, true); }
     this.failure = { ...emptyFailure(), rateLimitFailures: this.failure.rateLimitFailures };
@@ -261,6 +269,34 @@ export class InstagramSession {
     }
     this.verifiedAt = this.runtime.now();
     this.state = 'authenticated';
+  }
+
+  // Metrics have their own HTTP request context, so a long publication scan cannot hold up
+  // the hourly reading. Authentication and cooldown still belong to the same account.
+  async runMetricsApi<Result>(extract: (api: InstagramApi) => Promise<Result>): Promise<Result> {
+    await this.loadFailure();
+    this.assertAllowed();
+    const storage = await this.savedStorage();
+    const valid = storage?.cookies.some(cookie => cookie.name === 'sessionid' && cookie.value &&
+      ['.instagram.com', 'instagram.com', 'www.instagram.com'].includes(cookie.domain) &&
+      (cookie.expires === -1 || cookie.expires * 1000 > this.runtime.now()));
+    if (!valid) return this.runApi(extract);
+    const http = await this.runtime.http(storage!);
+    let expired = false;
+    try {
+      const api = new InstagramHttp(http, () => this.pacer.wait(() => this.assertAllowed(), this.options.httpDelayMs),
+        fields => this.log.info({ ...fields, runner: 'metrics' }, 'instagram_http_request'));
+      const result = await extract(api);
+      await this.accept(http);
+      return result;
+    } catch (error) {
+      if (error instanceof SessionExpired) expired = true;
+      else if (error instanceof AuthFailure) return this.fail(error);
+      else if (error instanceof HttpException || error instanceof ContentUnavailable) throw error;
+      else return this.fail(new AuthFailure('instagram_request_failed'));
+    } finally { await http.dispose(); }
+    if (expired) return this.runApi(extract);
+    throw new ServiceUnavailableException('Instagram metrics request unavailable');
   }
 
   runApi<Result>(extract: (api: InstagramApi) => Promise<Result>): Promise<Result> {

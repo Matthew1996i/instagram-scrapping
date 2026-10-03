@@ -15,6 +15,13 @@ export function dedicatedMetricFilter(username: string) {
   return { username, source: { $exists: false } };
 }
 
+export function visibleMetricFilter(username: string) {
+  return { username, $or: [
+    { source: { $exists: false } },
+    { source: 'instagram', status: 'complete', followers: { $gte: 0 } },
+  ] };
+}
+
 export function nextMetricAt(capturedAt: string | null | undefined, now = Date.now()): string {
   const last = capturedAt ? Date.parse(capturedAt) : NaN;
   return new Date(Number.isFinite(last) ? last + 3600_000 : now).toISOString();

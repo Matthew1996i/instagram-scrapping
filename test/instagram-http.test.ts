@@ -77,6 +77,22 @@ test('HTTP rate limiting persists cooldown and stops subsequent requests without
   assert.ok(session.status().nextRetryAt);
 });
 
+test('profile discovery and metrics share one recent profile information response', async () => {
+  const service = new InstagramService({} as any);
+  let requests = 0;
+  let release!: (value: Record<string, unknown>) => void;
+  const response = new Promise<Record<string, unknown>>(resolve => { release = resolve; });
+  const api = { json: async () => { requests++; return response; } };
+  const fetch = (service as any).profileInfo.bind(service);
+  const discovery = fetch(api, 'example');
+  const metrics = fetch(api, 'example');
+  assert.equal(requests, 1);
+  release({ status: 'ok', data: { user: { username: 'example' } } });
+  assert.deepEqual(await discovery, await metrics);
+  await fetch(api, 'example');
+  assert.equal(requests, 1);
+});
+
 test('post media comes directly from the API with no page navigation or DOM extraction', async () => {
   const saved: unknown[] = [];
   const service = new InstagramService({ saveMedia: async (media: unknown) => saved.push(media) } as any);
@@ -122,7 +138,7 @@ test('HTTP discovery checkpoints the cursor and resumes without a browser or res
   const last = await service.profile('example', '1');
   assert.equal(last.discoveryComplete, true, 'end of feed wins over reported post count');
   assert.equal(last.links.length, 2);
-  assert.match(paths[3], /max_id=next/);
+  assert.match(paths.at(-1)!, /max_id=next/);
   assert.equal((checkpoint as any).cursor, null);
 });
 

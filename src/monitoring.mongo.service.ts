@@ -7,7 +7,7 @@ import { positiveInteger, validateUsername } from './config';
 import { normalizeTerm } from './normalize-term';
 import { monitoringInput } from './monitoring-input';
 import { profileRegistration } from './profile-registration';
-import { dedicatedMetricFilter, metricCollectionDue, nextMetricAt } from './profile-metrics';
+import { dedicatedMetricFilter, visibleMetricFilter, metricCollectionDue, nextMetricAt } from './profile-metrics';
 import { publicationVisible } from './publication-readiness';
 import { logger } from './logging';
 
@@ -108,15 +108,18 @@ export class MongoMonitoringService implements OnApplicationBootstrap, OnModuleD
   async accounts() { return this.monitors.find({ kind: 'profile' }).sort({ username: 1 }).toArray(); }
   async registeredProfiles() {
     const registrations = await this.registrations.find().sort({ username: 1 }).lean();
-    const [snapshots, latestMetrics, accounts] = registrations.length ? await Promise.all([this.database.models.profiles.find({
+    const [snapshots, latestMetrics, accounts, postMetrics] = registrations.length ? await Promise.all([this.database.models.profiles.find({
       _id: { $in: registrations.map(profile => profile.username) },
     }, { username: 1, fullName: 1, imageUrl: 1, category: 1, isVerified: 1, isPrivate: 1,
       counts: 1, fetchedAt: 1 }).lean(),
-    Promise.all(registrations.map(profile => this.database.models.metrics.findOne(dedicatedMetricFilter(profile.username))
+    Promise.all(registrations.map(profile => this.database.models.metrics.findOne(visibleMetricFilter(profile.username))
       .sort({ capturedAt: -1 }).lean())),
     this.database.collection<Document & { _id: string }>('accounts').find({ _id: { $in: registrations.map(profile => `username:${profile.username}`) } },
       { projection: { username: 1, fullName: 1, profilePictureUrl: 1, isPrivate: 1, isVerified: 1 } }).toArray(),
-    ]) : [[], [], []];
+    Promise.all(registrations.map(profile => this.database.models.metrics.findOne({
+      ...visibleMetricFilter(profile.username), posts: { $gte: 0 },
+    }).sort({ capturedAt: -1 }).lean())),
+    ]) : [[], [], [], []];
     const byUsername = new Map(snapshots.map(snapshot => [snapshot.username, snapshot]));
     const accountsByUsername = new Map(accounts.map(account => [account.username, account]));
     return registrations.map((profile, index) => {
@@ -132,7 +135,7 @@ export class MongoMonitoringService implements OnApplicationBootstrap, OnModuleD
         counts: {
         followers: current?.followers ?? snapshot.counts?.followers ?? metric?.followers ?? null,
         following: current?.following ?? snapshot.counts?.following ?? metric?.following ?? null,
-        posts: current?.posts ?? snapshot.counts?.posts ?? metric?.posts ?? null,
+        posts: current?.posts ?? snapshot.counts?.posts ?? metric?.posts ?? postMetrics[index]?.posts ?? null,
       } } : null };
     });
   }
@@ -171,7 +174,7 @@ export class MongoMonitoringService implements OnApplicationBootstrap, OnModuleD
     if (!profile) throw new NotFoundException('Registered profile not found');
     const [snapshot, history, posts, postCount, analysis] = await Promise.all([
       this.database.models.profiles.findOne({ _id: name }).lean(),
-      this.database.models.metrics.find(dedicatedMetricFilter(name)).sort({ capturedAt: -1 }).limit(10000).lean(),
+      this.database.models.metrics.find(visibleMetricFilter(name)).sort({ capturedAt: -1 }).limit(10000).lean(),
       this.database.models.posts.find({ sourceKeys: `profile:${name}` }).sort({ firstSeen: -1 }).limit(2000).lean(),
       this.database.models.posts.countDocuments({ sourceKeys: `profile:${name}` }),
       this.database.models.analyses.findOne({ _id: `instagram:${name}` }).lean(),
@@ -182,7 +185,10 @@ export class MongoMonitoringService implements OnApplicationBootstrap, OnModuleD
       { $group: { _id: '$shortcode', count: { $sum: 1 } } },
     ]).toArray() : [];
     const collectedComments = new Map(commentCounts.map(row => [row._id, row.count]));
-    return { registration: profile, snapshot, history, postCount, posts: posts.map(post => ({
+    const displaySnapshot = snapshot ? { ...snapshot, counts: { ...snapshot.counts,
+      posts: snapshot.counts?.posts ?? history.find(metric => typeof metric.posts === 'number')?.posts ?? null,
+    } } : null;
+    return { registration: profile, snapshot: displaySnapshot, history, postCount, posts: posts.map(post => ({
       shortcode: post.shortcode, type: post.type, url: post.url, firstSeen: post.firstSeen,
       lastSeen: post.lastSeen, media: post.publishedSnapshot?.media ?? post.media ?? null,
       coverage: post.publishedSnapshot?.coverage ?? post.coverage ?? null,
