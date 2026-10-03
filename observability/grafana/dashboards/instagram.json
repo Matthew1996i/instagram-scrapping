@@ -3,7 +3,7 @@
   "uid": "instagram-api",
   "title": "Instagram API — operações",
   "schemaVersion": 39,
-  "version": 3,
+  "version": 4,
   "editable": true,
   "refresh": "5s",
   "time": {
@@ -202,8 +202,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "instagram_posts or instagram_comments or instagram_capture_receipts or instagram_social_snapshots",
-          "legendFormat": "{{instance}} {{state}}"
+          "expr": "{__name__=~\"instagram_posts|instagram_comments|instagram_capture_receipts|instagram_social_snapshots\"}",
+          "legendFormat": "{{__name__}}"
         }
       ],
       "fieldConfig": {}

@@ -1,0 +1,159 @@
+# Production stack. Grafana and Prometheus are shared services already on the VPS.
+services:
+  metrics-web:
+    build: ${DEPLOY_ROOT:-.}/web
+    restart: unless-stopped
+    environment:
+      INSTAGRAM_API_URL: http://instagram-api:3000
+      API_KEY: ${API_KEY:?Set API_KEY}
+    depends_on:
+      instagram-api:
+        condition: service_healthy
+    ports: ["127.0.0.1:3002:3002"]
+    networks: [default, dokploy-network]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3002/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+  instagram-api:
+    build: ${DEPLOY_ROOT:-.}
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 150s
+    env_file: ${DEPLOY_ROOT:-.}/.env
+    environment:
+      PORT: 3000
+      NODE_ENV: production
+      SESSION_FILE: /app/data/instagram-auth.json
+      DATA_FILE: /app/data/collections.json
+      CAPTCHA_AUDIO_URL: http://captcha-audio:8080
+      MONGODB_URI: mongodb://instagram:${MONGO_PASSWORD:?Set MONGO_PASSWORD}@mongo:27017/instagram?authSource=admin
+      MONGODB_DATABASE: instagram
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      HEADLESS: "false"
+      AUTOMATION_PROFILE_DIR: /app/browser-profile
+      LOG_DIR: /app/data/logs
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://instagram-tempo:4318/v1/traces
+    depends_on:
+      mongo:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      captcha-audio:
+        condition: service_healthy
+    ports: ["127.0.0.1:3004:3000"]
+    volumes:
+      - ${DEPLOY_ROOT:-.}/data:/app/data
+      - browser_profile:/app/browser-profile
+    shm_size: 1gb
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+    networks:
+      default: {}
+      dokploy-network:
+        aliases: [instagram-api]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 45s
+  captcha-audio:
+    build: ${DEPLOY_ROOT:-.}/captcha-audio
+    init: true
+    restart: unless-stopped
+    mem_limit: 768m
+    cpus: 1.0
+    read_only: true
+    tmpfs: [/tmp:size=32m]
+    networks:
+      default: {}
+      dokploy-network:
+        aliases: [instagram-captcha]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health',timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+  mongo:
+    image: mongo:7.0
+    restart: unless-stopped
+    ports: ["127.0.0.1:27017:27017"]
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: instagram
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD:?Set MONGO_PASSWORD}
+      MONGO_INITDB_DATABASE: instagram
+    volumes: [mongo_data:/data/db]
+    healthcheck:
+      test: ["CMD-SHELL", "mongosh --quiet --username $$MONGO_INITDB_ROOT_USERNAME --password $$MONGO_INITDB_ROOT_PASSWORD --authenticationDatabase admin --eval 'db.adminCommand({ping:1}).ok' | grep -q 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 20s
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command: [redis-server, --appendonly, "yes", --appendfsync, always, --maxmemory, 256mb, --maxmemory-policy, noeviction]
+    volumes: [redis_data:/data]
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  instagram-loki:
+    image: grafana/loki:3.7.0
+    restart: unless-stopped
+    command: [-config.file=/etc/loki/local-config.yaml]
+    volumes:
+      - ${DEPLOY_ROOT:-.}/observability/loki.yaml:/etc/loki/local-config.yaml:ro
+      - loki_data:/loki
+    networks: [dokploy-network]
+  instagram-tempo:
+    image: grafana/tempo:2.9.0
+    restart: unless-stopped
+    command: [-config.file=/etc/tempo.yaml]
+    volumes:
+      - ${DEPLOY_ROOT:-.}/observability/tempo.yaml:/etc/tempo.yaml:ro
+      - tempo_data:/var/tempo
+    networks: [dokploy-network]
+  instagram-mongodb-exporter:
+    image: percona/mongodb_exporter:0.53
+    restart: unless-stopped
+    environment:
+      MONGODB_URI: mongodb://mongo:27017/admin
+      MONGODB_USER: instagram
+      MONGODB_PASSWORD: ${MONGO_PASSWORD:?Set MONGO_PASSWORD}
+    depends_on:
+      mongo:
+        condition: service_healthy
+    networks: [default, dokploy-network]
+  instagram-blackbox:
+    image: quay.io/prometheus/blackbox-exporter:v0.27.0
+    restart: unless-stopped
+    command: [--config.file=/etc/blackbox_exporter/config.yml]
+    volumes:
+      - ${DEPLOY_ROOT:-.}/observability/blackbox.yaml:/etc/blackbox_exporter/config.yml:ro
+    networks: [default, dokploy-network]
+  instagram-alloy:
+    image: grafana/alloy:v1.20.0
+    restart: unless-stopped
+    command: [run, --stability.level=experimental, --storage.path=/var/lib/alloy/data, /etc/alloy/config.alloy]
+    volumes:
+      - ${DEPLOY_ROOT:-.}/deploy/config.vps.alloy:/etc/alloy/config.alloy:ro
+      - ${DEPLOY_ROOT:-.}/data/logs:/var/log/instagram:ro
+      - alloy_data:/var/lib/alloy/data
+    networks: [dokploy-network]
+networks:
+  dokploy-network:
+    external: true
+volumes:
+  browser_profile:
+  mongo_data:
+  redis_data:
+  loki_data:
+  tempo_data:
+  alloy_data:

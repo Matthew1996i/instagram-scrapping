@@ -1,3 +1,4 @@
+stream_over_http_enabled: true
 server:
   http_listen_port: 3200
 distributor:
@@ -10,6 +11,23 @@ distributor:
           endpoint: 0.0.0.0:4317
 ingester:
   max_block_duration: 5m
+metrics_generator:
+  storage:
+    path: /var/tempo/generator/wal
+  traces_storage:
+    path: /var/tempo/generator/traces
+  processor:
+    local_blocks:
+      filter_server_spans: false
+      flush_to_storage: true
+overrides:
+  defaults:
+    metrics_generator:
+      processors: [local-blocks]
+query_frontend:
+  metrics:
+    max_duration: 24h
+    concurrent_jobs: 4
 compactor:
   compaction:
     block_retention: 168h
