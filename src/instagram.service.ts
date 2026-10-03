@@ -29,6 +29,7 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
   constructor(private readonly database: DatabaseService) {}
 
   onModuleInit(): void {
+    if (process.env.COLLECTION_ENABLED === 'false') return;
     const maintain = () => void this.session.maintain().catch(() => {
       this.logger.warn(`Instagram authentication: ${this.session.status().lastError || 'unavailable'}`);
     });

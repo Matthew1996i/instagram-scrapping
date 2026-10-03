@@ -38,6 +38,7 @@ export class MongoMonitoringService implements OnApplicationBootstrap, OnModuleD
   private get posts() { return this.database.collection<Post>('posts'); }
 
   async onApplicationBootstrap() {
+    if (process.env.COLLECTION_ENABLED === 'false') return;
     const registered = await this.registrations.find({ enabled: true }).lean();
     for (const profile of registered) {
       const latest = await this.database.models.metrics.findOne(dedicatedMetricFilter(String(profile.username)))

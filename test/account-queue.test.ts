@@ -151,3 +151,27 @@ test('paused network jobs stay pending while other profiles and analysis advance
   await queue.dispatch();
   assert.deepEqual(sent.sort(), rows.map(row => row.id).sort());
 });
+
+test('a due follower reading runs before collection resumes for the same account', async () => {
+  const limited: string[] = [];
+  const claimed: string[] = [];
+  const database = { collection: (name: string) => name === 'jobs' ? {
+    findOne: async (filter: { _id?: string; kind?: string; account?: string }) =>
+      filter._id ? { kind: 'profile', target: filter._id, account: filter._id }
+        : filter.kind === 'metrics' && filter.account === 'alice' ? { id: 'alice-metric' } : null,
+    findOneAndUpdate: async (filter: { _id: string }) => { claimed.push(filter._id); return null; },
+  } : { findOne: async () => null } } as unknown as MongoDatabaseService;
+  const instagram = { readSessionStatus: async () => ({ state: 'authenticated', nextRetryAt: null }) } as unknown as InstagramService;
+  const queue = new MongoQueueService(database, instagram, {} as JevService);
+  const worker = { rateLimit: async (delay: number) => { limited.push(String(delay)); } };
+  Object.assign(queue, { accountLanes: new Map([
+    ['collection:alice', { worker }], ['collection:bob', { worker }],
+  ]) });
+
+  await assert.rejects(queue.processJob('alice', 'collection', 'alice'));
+  assert.deepEqual(limited, ['5000']);
+  assert.deepEqual(claimed, []);
+
+  await queue.processJob('bob', 'collection', 'bob');
+  assert.deepEqual(claimed, ['bob']);
+});

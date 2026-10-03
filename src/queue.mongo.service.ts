@@ -98,6 +98,7 @@ export class MongoQueueService implements OnApplicationBootstrap, OnModuleDestro
   }
 
   async onApplicationBootstrap(): Promise<void> {
+    if (process.env.COLLECTION_ENABLED === 'false') return;
     const connection = this.redisConnection;
     const name = this.queueName;
     this.queue = new Queue(name, { connection: { ...connection, maxRetriesPerRequest: 1, enableOfflineQueue: false } });
@@ -445,6 +446,18 @@ export class MongoQueueService implements OnApplicationBootstrap, OnModuleDestro
         lane === 'metrics' ? this.metricsWorker : this.worker;
       if (worker) { await worker.rateLimit(pause); throw Worker.RateLimitError(); }
       return;
+    }
+    if (lane === 'collection' && account) {
+      const at = iso();
+      const reading = await this.jobs.findOne({ kind: 'metrics', account,
+        attempts: { $lt: this.maxAttempts }, $or: [
+          { state: 'queued', available_at: { $lte: at } },
+          { state: 'running', lease_until: { $gt: at } },
+        ] }, { projection: { _id: 1 } });
+      if (reading) {
+        const worker = this.accountLanes.get(`collection:${account}`)?.worker;
+        if (worker) { await worker.rateLimit(5000); throw Worker.RateLimitError(); }
+      }
     }
     if (pending && ['post', 'reel', 'comments'].includes(pending.kind)) {
       const plan = await this.registeredPlan();
