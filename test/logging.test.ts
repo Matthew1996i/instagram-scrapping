@@ -1,6 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createLogger, requestContext } from '../src/logging';
+import { createLogger, requestContext, saoPauloTimestamp } from '../src/logging';
+
+test('log timestamps include the Sao Paulo offset without changing the instant', () => {
+  const instant = new Date('2026-10-02T03:01:38.983Z');
+  const formatted = saoPauloTimestamp(instant);
+  assert.equal(formatted, '2026-10-02T00:01:38.983-03:00');
+  assert.equal(new Date(formatted).getTime(), instant.getTime());
+});
 
 test('logs request correlation and outcomes while suppressing secrets and raw payloads', () => {
   const lines:string[]=[];

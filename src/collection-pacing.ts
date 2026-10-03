@@ -7,13 +7,13 @@ export class CollectionPacer {
   constructor(private readonly intervalMs: number, private readonly now = Date.now,
     private readonly sleep = (ms: number) => new Promise<void>(done => setTimeout(done, ms))) {}
 
-  wait(check: () => void = () => undefined): Promise<void> {
+  wait(check: () => void = () => undefined, intervalMs = this.intervalMs): Promise<void> {
     const task = this.tail.then(async () => {
       check();
       const delay = this.nextAt - this.now();
       if (delay > 0) await this.sleep(delay);
       check();
-      this.nextAt = this.now() + this.intervalMs;
+      this.nextAt = this.now() + intervalMs;
     });
     this.tail = task.catch(() => undefined);
     return task;

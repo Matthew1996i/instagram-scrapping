@@ -7,6 +7,16 @@ import { createStream } from 'rotating-file-stream';
 
 export const requestContext = new AsyncLocalStorage<{ requestId: string }>();
 const privateKey = /^(?:password|pass|senha|cookie|cookies|sessionid|csrftoken|token|authorization|secret|api[_-]?key|email|headers|body|payload|credentials)$/i;
+const localClock = new Intl.DateTimeFormat('en-GB', { timeZone: 'America/Sao_Paulo',
+  year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+  second: '2-digit', hourCycle: 'h23', timeZoneName: 'longOffset' });
+
+export function saoPauloTimestamp(value: Date): string {
+  const parts = Object.fromEntries(localClock.formatToParts(value).map(part => [part.type, part.value]));
+  const offset = /^GMT([+-]\d{2}:\d{2})$/.exec(parts.timeZoneName)?.[1] ?? '+00:00';
+  return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}:${parts.second}.` +
+    `${String(value.getUTCMilliseconds()).padStart(3, '0')}${offset}`;
+}
 
 export function sanitizeLog(value: unknown, secrets: string[], seen = new WeakSet<object>(), depth = 0): unknown {
   if (typeof value === 'string') return secrets.filter(s => s.length >= 3).reduce((s, secret) => s.split(secret).join('[redacted]'), value);
@@ -20,7 +30,8 @@ export function sanitizeLog(value: unknown, secrets: string[], seen = new WeakSe
 
 export function createLogger(destination: DestinationStream, secrets = secretValues()): Logger {
   return pino({ level: process.env.LOG_LEVEL || 'info', base: { service: 'instagram-api' },
-    timestamp: pino.stdTimeFunctions.isoTime, formatters: { level: label => ({ level: label }) },
+    timestamp: () => `,"time":"${saoPauloTimestamp(new Date())}"`,
+    formatters: { level: label => ({ level: label }) },
     mixin: () => requestContext.getStore() || {},
     hooks: { logMethod(args, method) { method.apply(this, args.map(arg => sanitizeLog(arg,secrets)) as typeof args); } },
   }, destination);

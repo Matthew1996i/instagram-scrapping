@@ -88,8 +88,9 @@ export function parseMedia(raw: unknown, fetchedAt = new Date().toISOString()): 
   const metrics: Metrics = {
     likeCount: count(m.like_count, object(m.edge_media_preview_like).count, object(m.edge_liked_by).count),
     commentCount: count(m.comment_count, object(m.edge_media_to_parent_comment).count, object(m.edge_media_to_comment).count),
-    shareCount: count(m.share_count), repostCount: count(m.repost_count,m.reshare_count), viewCount: count(m.view_count, m.video_view_count),
-    playCount: count(m.play_count, m.video_play_count), saveCount: count(m.save_count),
+    shareCount: count(m.share_count), repostCount: count(m.media_repost_count, m.repost_count, m.reshare_count),
+    viewCount: count(m.view_count, m.video_view_count),
+    playCount: count(m.play_count, m.ig_play_count, m.video_play_count), saveCount: count(m.save_count),
   };
   const locationData = object(m.location); const locationId = identifier(locationData.pk ?? locationData.id);
   let address:Record<string,any>={};

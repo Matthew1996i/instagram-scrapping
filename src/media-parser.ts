@@ -1,4 +1,5 @@
 import type { Profile } from './instagram.types';
+import { parseMedia } from './engagement-parser';
 
 type Link = Profile['links'][number];
 
@@ -21,7 +22,12 @@ export function extractTimelineLinks(payload: unknown): Link[] {
     if (typeof node?.code !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(node.code)) return [];
     const type: Link['type'] = node.product_type === 'clips' ||
       (typeof node.link === 'string' && /\/reel\//.test(node.link)) ? 'reel' : 'post';
-    return [{ shortcode: node.code, type, url: `https://www.instagram.com/${type === 'reel' ? 'reel' : 'p'}/${node.code}/` }];
+    const media = parseMedia(node);
+    const preview = media && (media.imageUrl || media.caption || Object.values(media.metrics ?? {}).some(value => value !== null))
+      ? { imageUrl: media.imageUrl, caption: media.caption ?? null, publishedAt: media.publishedAt,
+        metrics: media.metrics ?? null } : undefined;
+    return [{ shortcode: node.code, type, url: `https://www.instagram.com/${type === 'reel' ? 'reel' : 'p'}/${node.code}/`,
+      ...(preview ? { preview } : {}) }];
   });
 }
 

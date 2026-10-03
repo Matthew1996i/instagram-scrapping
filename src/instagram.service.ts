@@ -2,20 +2,27 @@ import {
   BadRequestException, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit, ServiceUnavailableException,
 } from '@nestjs/common';
 import type { Page } from 'playwright';
-import { validateShortcode, validateUsername } from './config';
-import { InstagramSession } from './instagram-session';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { positiveInteger, validateShortcode, validateUsername } from './config';
+import { InstagramSession, sessionOptions } from './instagram-session';
 import { AuthFailure, SessionExpired } from './auth-errors';
-import { extractHomeFeedLinks, extractTimelineLinks, shortcodeToMediaId } from './media-parser';
+import { extractHomeFeedLinks, shortcodeToMediaId } from './media-parser';
 import type { Account, CollectionCoverage, Comment, CommentsResult, LikesResult, Media, MediaAnalysis, Profile } from './instagram.types';
-import { extractMedia, object, parseAccount, parseComment, parseComments } from './engagement-parser';
-import { ContentUnavailable, embeddedMediaData, instagramJson } from './instagram-content';
+import { extractMedia, identifier, object, parseAccount, parseComment, parseComments, parseMedia } from './engagement-parser';
+import { ContentUnavailable, instagramJson, type InstagramApi, type InstagramTransport } from './instagram-content';
 import { DatabaseService } from './database.service';
 import { dismissOptionalPrompts } from './browser-auth';
 import { pace } from './collection-pacing';
+import { CollectionPacer } from './collection-pacing';
+import { profileCounts, profileDetails, profileUser, relationshipAccounts, type RelationshipDirection } from './social-graph';
 
 @Injectable()
 export class InstagramService implements OnModuleInit, OnModuleDestroy {
-  private readonly session = new InstagramSession();
+  private readonly options = sessionOptions();
+  private readonly pacer = new CollectionPacer(this.options.delayMs);
+  private readonly session = new InstagramSession(this.options, {}, this.pacer);
+  private readonly accountSessions = new Map<string, InstagramSession>();
+  private readonly accountContext = new AsyncLocalStorage<string>();
   private readonly logger = new Logger(InstagramService.name);
   private timer?: NodeJS.Timeout;
 
@@ -30,85 +37,219 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
     maintain();
   }
 
-  private withPage<T>(url: string, extract: (page: Page) => Promise<T>, observe?: (page: Page) => void): Promise<T> {
-    return this.session.run(url, extract, observe);
+  private withApi<Result>(extract: (api: InstagramApi) => Promise<Result>): Promise<Result> {
+    const account = this.accountContext.getStore();
+    return (account ? this.accountSession(account) : this.session).runApi(extract);
   }
 
-  private parseLimit(raw: string | undefined, fallback: number): number {
+  private withPage<T>(url: string, extract: (page: Page) => Promise<T>, observe?: (page: Page) => void,
+    retainPage?: (result: T) => boolean): Promise<T> {
+    const account = this.accountContext.getStore();
+    return (account ? this.accountSession(account) : this.session).run(url, extract, observe, retainPage);
+  }
+
+  private accountSession(account: string): InstagramSession {
+    let session = this.accountSessions.get(account);
+    if (!session) {
+      session = new InstagramSession({ ...this.options,
+        account,
+        sessionFile: `${this.options.sessionFile}.${account}.json`,
+        seedSessionFile: this.options.sessionFile,
+        profileDir: `${this.options.profileDir}-${account}` });
+      this.accountSessions.set(account, session);
+    }
+    return session;
+  }
+
+  runForAccount<T>(account: string | undefined, operation: () => Promise<T>): Promise<T> {
+    return account ? this.accountContext.run(validateUsername(account), operation) : operation();
+  }
+
+  private parseLimit(raw: string | undefined, fallback: number, maximum = 200): number {
     const limit = raw === undefined ? fallback : Number(raw);
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) {
-      throw new BadRequestException('limit must be an integer from 1 to 200');
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > maximum) {
+      throw new BadRequestException(`limit must be an integer from 1 to ${maximum}`);
     }
     return limit;
   }
 
-  private async scrollForMore(page: Page, count: () => number, limit: number, pending: Array<Promise<void>>, scan?: () => Promise<void>): Promise<void> {
+  private async scrollForMore(page: Page, count: () => number, limit: number, pending: Array<Promise<void>>,
+    scan?: () => Promise<void>, maxSteps = 40, shouldYield?: () => boolean): Promise<boolean> {
     let previous = count();
     let unchanged = 0;
-    for (let step = 0; step < 25 && count() < limit; step++) {
-      await pace(page);
-      await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
-      await page.waitForTimeout(1800);
+    for (let step = 0; step < maxSteps && count() < limit; step++) {
+      const response = page.waitForEvent('response', { timeout: 3000,
+        predicate: item => /^(\/api\/graphql|\/graphql\/query|\/api\/v1\/users\/web_profile_info\/)/
+          .test(new URL(item.url()).pathname) }).catch(() => null);
+      await page.evaluate(() => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'instant' }));
+      await response;
       await scan?.();
       await Promise.all(pending);
       const current = count();
       unchanged = current === previous ? unchanged + 1 : 0;
       previous = current;
-      if (unchanged >= 3) break;
+      if (shouldYield?.()) return true;
+      if (unchanged >= 5) break;
     }
+    return false;
   }
 
   async profile(rawUsername: string, rawLimit?: string): Promise<Profile> {
     const username = validateUsername(rawUsername);
-    const limit = this.parseLimit(rawLimit, 50);
-    const url = `https://www.instagram.com/${username}/`;
-    const networkLinks: Profile['links'] = [];
-    const responseTasks: Array<Promise<void>> = [];
-    let captureError: unknown;
-    let markTimeline!: () => void;
-    const timelineReady = new Promise<void>((done) => { markTimeline = done; });
-    const result = await this.withPage(url, async (page) => {
-      await Promise.race([timelineReady, page.waitForTimeout(8000)]);
-      await Promise.all(responseTasks);
-      await this.scrollForMore(page, () => new Set(networkLinks.map(item=>item.shortcode)).size, limit, responseTasks);
-      if (captureError) throw captureError;
-      const data = await page.evaluate(() => {
-        const meta = (name: string) => document.querySelector<HTMLMetaElement>(`meta[property="${name}"]`)?.content || null;
-        const links = Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href]'))
-          .map((a) => a.getAttribute('href') || '')
-          .filter((href) => /^\/(p|reel)\/[A-Za-z0-9_-]+\/?(?:\?.*)?$/.test(href))
-          .map((href) => {
-            const match = href.match(/^\/(p|reel)\/([A-Za-z0-9_-]+)/)!;
-            return { type: match[1] === 'reel' ? 'reel' as const : 'post' as const, shortcode: match[2], url: `https://www.instagram.com/${match[1]}/${match[2]}/` };
-          });
-        return { title: document.title || null, description: meta('og:description'), imageUrl: meta('og:image'), links };
-      });
-      // Suggested posts also appear in DOM anchors. Prefer the requested profile's timeline.
-      const links = networkLinks.length ? networkLinks : data.links;
-      await this.database.captureLinks(links, `profile:${username}`);
-      return { username, url, ...data, links: Array.from(new Map(links.map((item) => [item.shortcode, item])).values()).slice(0, limit), fetchedAt: new Date().toISOString() };
-    }, (page) => {
-      page.on('response', (response) => {
-        const path = new URL(response.url()).pathname;
-        if (!/^(\/api\/graphql|\/graphql\/query)$/.test(path)) return;
-        responseTasks.push(response.json().catch(() => null).then(async (payload: unknown) => {
-          const links = extractTimelineLinks(payload);
-          if (links.length > 0) {
-            networkLinks.push(...links);
-            await this.database.captureLinks(links, `profile:${username}`);
-            markTimeline();
-          }
-        }).catch((error) => { captureError = error; }));
-      });
+    const limit = this.parseLimit(rawLimit, 50, 2000);
+    return this.withApi(async api => {
+      const payload = await api.json(`/api/v1/users/web_profile_info/?username=${encodeURIComponent(username)}`);
+      const user = profileUser(payload);
+      const details = profileDetails(payload, username);
+      const userId = identifier(user.pk ?? user.id);
+      if (!details || !userId || !/^\d+$/.test(userId)) throw new ContentUnavailable('profile_not_exposed');
+      const progress = this.database.collection<{ _id: string; cursor?: string | null; complete?: boolean }>('profile_discovery_progress');
+      const previous = await progress.findOne({ _id: username });
+      const existing = await this.database.discoveredLinks(username);
+      const known = new Map(existing.map(link => [link.shortcode, link]));
+      let cursor = previous?.complete ? null : previous?.cursor ?? null;
+      let complete = previous?.complete ?? false;
+      const snapshot = (): Profile => ({ username, url: `https://www.instagram.com/${username}/`,
+        title: details.fullName || username, description: details.biography, imageUrl: details.imageUrl ?? null,
+        ...details, counts: { ...profileCounts(payload, username), posts: user.media_count ?? object(user.edge_owner_to_timeline_media).count ?? null },
+        links: [...known.values()].sort((left, right) => (right.preview?.publishedAt ?? '').localeCompare(left.preview?.publishedAt ?? '')),
+        discoveredCount: known.size, discoveryComplete: complete, fetchedAt: new Date().toISOString() });
+      await this.database.saveProfile(snapshot());
+      const seen = new Set<string>();
+      if (cursor) seen.add(cursor);
+      let added = 0;
+      for (let pageNumber = 0; pageNumber < 20 && added < limit; pageNumber++) {
+        const query = new URLSearchParams({ count: '50' });
+        if (cursor) query.set('max_id', cursor);
+        const feed = await api.json(`/api/v1/feed/user/${userId}/?${query}`);
+        if (!Array.isArray(feed.items)) throw new ContentUnavailable('profile_feed_not_exposed');
+        const links: Profile['links'] = feed.items.flatMap((item: unknown) => {
+          const media = parseMedia(item);
+          return media ? [{ shortcode: media.shortcode, type: media.type, url: media.url,
+            preview: { imageUrl: media.imageUrl, caption: media.caption ?? null,
+              publishedAt: media.publishedAt, metrics: media.metrics ?? null } }] : [];
+        });
+        const reachedKnown = links.some(link => known.has(link.shortcode));
+        for (const link of links) { if (!known.has(link.shortcode)) added++; known.set(link.shortcode, link); }
+        await this.database.captureLinks(links, `profile:${username}`);
+        const next = typeof feed.next_max_id === 'string' && feed.next_max_id ? feed.next_max_id : null;
+        complete = feed.more_available === false || !!previous?.complete && reachedKnown;
+        cursor = complete ? null : next;
+        await this.database.saveProfile(snapshot());
+        await progress.updateOne({ _id: username }, { $set: { cursor, complete,
+          updatedAt: new Date().toISOString() } }, { upsert: true });
+        if (complete || !cursor || seen.has(cursor)) break;
+        seen.add(cursor);
+      }
+      return snapshot();
     });
-    result.links=await this.database.visibleLinks(result.links);
-    await this.database.saveProfile(result);
-    return result;
+  }
+
+  async metrics(rawUsername: string) {
+    const username = validateUsername(rawUsername);
+    return this.withApi(async api => {
+      const payload = await api.json(`/api/v1/users/web_profile_info/?username=${encodeURIComponent(username)}`);
+      const counts = profileCounts(payload, username);
+      const user = profileUser(payload);
+      if (counts.followers === null || counts.following === null) throw new ContentUnavailable('profile_counts_not_exposed');
+      const result = { username, capturedAt: new Date().toISOString(), ...counts,
+        posts: user.media_count ?? object(user.edge_owner_to_timeline_media).count ?? null };
+      await this.database.saveProfileMetric(result);
+      return result;
+    });
+  }
+
+  async relationships(rawUsername: string) {
+    const username = validateUsername(rawUsername);
+    const limit = Math.min(1000, positiveInteger(process.env.SOCIAL_GRAPH_LIMIT, 200, 'SOCIAL_GRAPH_LIMIT'));
+    const counts: Record<RelationshipDirection, number | null> = { followers: null, following: null };
+    const found: Record<RelationshipDirection, Map<string, Account>> = {
+      followers: new Map(), following: new Map(),
+    };
+    const pending: Array<Promise<void>> = [];
+    let direction: RelationshipDirection | null = null;
+    const result = await this.withPage(`https://www.instagram.com/${username}/`, async page => {
+      await page.waitForTimeout(1600);
+      await Promise.all(pending.splice(0));
+      const status: Record<RelationshipDirection, 'complete' | 'partial' | 'unavailable'> = {
+        followers: 'unavailable', following: 'unavailable',
+      };
+      for (const kind of ['followers', 'following'] as const) {
+        direction = kind;
+        const link = page.locator(`a[href*="/${kind}/"]`).first();
+        const label = kind === 'followers' ? /seguidores|followers/i : /seguindo|following/i;
+        const trigger = await link.count() ? link : page.getByText(label).first();
+        if (!await trigger.count()) { direction = null; continue; }
+        const countSpan = trigger.locator('span[title]').first();
+        const displayed = await countSpan.count() ? await countSpan.getAttribute('title') : null;
+        if (counts[kind] === null && displayed && /^[\d.,\s]+$/.test(displayed))
+          counts[kind] = Number(displayed.replace(/\D/g, ''));
+        if (counts[kind] === 0) { status[kind] = 'complete'; direction = null; continue; }
+        try {
+          await trigger.click();
+          await page.locator('[role="dialog"]').first().waitFor({ state: 'visible', timeout: 5000 });
+          let unchanged = 0;
+          for (let step = 0; step < 30 && found[kind].size < limit && unchanged < 4; step++) {
+            const before = found[kind].size;
+            await page.waitForTimeout(900);
+            await Promise.all(pending.splice(0));
+            const fromDom = await page.locator('[role="dialog"]').first().evaluate(dialog =>
+              Array.from(dialog.querySelectorAll<HTMLAnchorElement>('a[href]')).flatMap(anchor => {
+                const match = anchor.getAttribute('href')?.match(/^\/([A-Za-z0-9._]{1,30})\/?$/);
+                return match ? [match[1]] : [];
+              }));
+            for (const name of fromDom) if (name.toLowerCase() !== username && !found[kind].has(name.toLowerCase()))
+              found[kind].set(name.toLowerCase(), { instagramId: null, username: name.toLowerCase(),
+                url: `https://www.instagram.com/${name.toLowerCase()}/`, fullName: null,
+                profilePictureUrl: null, isVerified: null, isPrivate: null });
+            await pace(page);
+            await page.locator('[role="dialog"]').first().evaluate(dialog => {
+              const scrollable = [dialog, ...Array.from(dialog.querySelectorAll<HTMLElement>('*'))]
+                .filter(node => node.scrollHeight > node.clientHeight + 20)
+                .sort((a, b) => (b.scrollHeight - b.clientHeight) - (a.scrollHeight - a.clientHeight))[0];
+              if (scrollable) scrollable.scrollTop = scrollable.scrollHeight;
+            });
+            await page.waitForTimeout(900);
+            await Promise.all(pending.splice(0));
+            unchanged = found[kind].size === before ? unchanged + 1 : 0;
+          }
+          await Promise.all(pending.splice(0));
+          status[kind] = counts[kind] !== null && found[kind].size === counts[kind] ? 'complete'
+            : found[kind].size ? 'partial' : 'unavailable';
+        } catch { status[kind] = found[kind].size ? 'partial' : 'unavailable'; }
+        finally { await page.keyboard.press('Escape').catch(() => undefined); direction = null; }
+      }
+      return status;
+    }, page => page.on('response', response => {
+      const url = new URL(response.url());
+      if (url.hostname !== 'www.instagram.com' || (!url.pathname.includes('graphql') && !url.pathname.includes('/api/v1/'))) return;
+      pending.push(response.json().catch(() => null).then(payload => {
+        const n = profileCounts(payload, username);
+        if (n.followers !== null) counts.followers = n.followers;
+        if (n.following !== null) counts.following = n.following;
+        if (!direction) return;
+        const operation = response.request().postData() || '';
+        const structured = payload && typeof payload === 'object' && 'data' in payload;
+        if (!structured && !/friendships|followers|following|followed_by|edge_follow/i.test(url.pathname + operation)) return;
+        for (const account of relationshipAccounts(payload, direction)) {
+          found[direction].set(account.username, account);
+        }
+      }));
+    }));
+    const capturedAt = new Date().toISOString();
+    for (const kind of ['followers', 'following'] as const)
+      await this.database.saveRelationshipCapture({ username, direction: kind,
+        reportedCount: counts[kind], accounts: [...found[kind].values()].slice(0, limit),
+        complete: result[kind] === 'complete', status: result[kind], capturedAt });
+    return { username, followers: { reportedCount: counts.followers, observedCount: found.followers.size,
+      status: result.followers }, following: { reportedCount: counts.following,
+      observedCount: found.following.size, status: result.following } };
   }
 
   async feed(rawLimit?: string): Promise<{ links: Profile['links']; fetchedAt: string; partial: true }> {
     const limit = this.parseLimit(rawLimit, 50);
     const networkLinks: Profile['links'] = [];
+    const seen = new Set<string>();
     const responseTasks: Array<Promise<void>> = [];
     let captureError: unknown;
     const result = await this.withPage('https://www.instagram.com/', async (page) => {
@@ -124,8 +265,10 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
             return { shortcode: match[2], type: match[1] === 'reel' ? 'reel' as const : 'post' as const,
               url: `https://www.instagram.com/${match[1]}/${match[2]}/` };
           }));
-        networkLinks.push(...links);
-        await this.database.captureLinks(links, 'feed');
+        const fresh = links.filter(link => !seen.has(link.shortcode)).slice(0, Math.max(0, limit - seen.size));
+        for (const link of fresh) seen.add(link.shortcode);
+        networkLinks.push(...fresh);
+        await this.database.captureLinks(fresh, 'feed');
       };
       await scan();
       await Promise.all(responseTasks);
@@ -139,8 +282,10 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
         if (!/^(\/api\/graphql|\/graphql\/query)$/.test(path)) return;
         responseTasks.push(response.json().catch(() => null).then(async (payload: unknown) => {
           const links = extractHomeFeedLinks(payload);
-          networkLinks.push(...links);
-          await this.database.captureLinks(links, 'feed');
+          const fresh = links.filter(link => !seen.has(link.shortcode)).slice(0, Math.max(0, limit - seen.size));
+          for (const link of fresh) seen.add(link.shortcode);
+          networkLinks.push(...fresh);
+          await this.database.captureLinks(fresh, 'feed');
         }).catch((error) => { captureError = error; }));
       });
     });
@@ -149,56 +294,23 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
     return result;
   }
 
-  private async mediaPage<T>(rawShortcode: string, type: 'post' | 'reel', collect: (page: Page, appId: string | undefined, media: Media) => Promise<T>): Promise<T> {
+  private async mediaPage<Result>(rawShortcode: string, type: 'post' | 'reel',
+    collect: (api: InstagramTransport, appId: string | undefined, media: Media) => Promise<Result>): Promise<Result> {
     const shortcode = validateShortcode(rawShortcode);
-    const url = `https://www.instagram.com/${type === 'post' ? 'p' : 'reel'}/${shortcode}/`;
-    let appId: string | undefined;
-    let observed: Media | undefined;
-    let captureError: unknown;
-    const pending: Promise<void>[] = [];
-    return this.withPage(url, async page => {
-      await page.waitForTimeout(2500);
-      await dismissOptionalPrompts(page);
-      await Promise.all(pending);
-      if (captureError) throw captureError;
-      if (!observed) for (const payload of await embeddedMediaData(page)) {
-        observed = extractMedia(payload, shortcode)[0] || observed;
-      }
-      if (appId) {
-        try {
-          const payload = await instagramJson(page, `/api/v1/media/${shortcodeToMediaId(shortcode)}/info/`, appId);
-          observed = extractMedia(payload, shortcode)[0] || observed;
-        } catch (error) { if (!(error instanceof ContentUnavailable)) throw error; }
-      }
-      const meta = await page.evaluate(() => ({
-        title: document.title || null,
-        description: document.querySelector<HTMLMetaElement>('meta[property="og:description"]')?.content || null,
-        imageUrl: document.querySelector<HTMLMetaElement>('meta[property="og:image"]')?.content || null,
-        videoUrl: document.querySelector<HTMLMetaElement>('meta[property="og:video"]')?.content || null,
-        publishedAt: document.querySelector<HTMLTimeElement>('time[datetime]')?.dateTime || null,
-      }));
-      const media: Media = { ...meta, shortcode, type, url, detailsAvailable: false, ...observed,
-        title: observed?.title || meta.title, fetchedAt: new Date().toISOString() };
+    return this.withApi(async api => {
+      const payload = await api.json(`/api/v1/media/${shortcodeToMediaId(shortcode)}/info/`);
+      const observed = extractMedia(payload, shortcode)[0];
+      if (!observed) throw new ContentUnavailable('media_not_exposed');
+      const media: Media = { ...observed, type: observed.type === 'reel' ? 'reel' : type,
+        fetchedAt: new Date().toISOString() };
       await this.database.saveMedia(media);
-      return collect(page, appId, media);
-    }, page => {
-      page.on('request', request => {
-        const u = new URL(request.url());
-        if (u.hostname === 'www.instagram.com' && (u.pathname.includes('graphql') || u.pathname.startsWith('/api/v1/'))) appId ||= request.headers()['x-ig-app-id'];
-      });
-      page.on('response', response => {
-        const u = new URL(response.url());
-        if (u.hostname !== 'www.instagram.com' || (!u.pathname.includes('graphql') && !u.pathname.startsWith('/api/v1/media/'))) return;
-        pending.push(response.json().catch(() => null).then(async payload => {
-          for (const item of extractMedia(payload, shortcode)) { observed = item; await this.database.saveMedia(item); }
-        }).catch(error => { captureError = error; }));
-      });
+      return collect(api, undefined, media);
     });
   }
 
   async searchTerm(id: string, rawLimit?: string) {
     if(!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id))throw new BadRequestException('Invalid term ID');
-    const row=(await this.database.query('SELECT term,enabled,search_type FROM monitored_terms WHERE id=$1',[id])).rows[0];
+    const row=await this.database.collection('monitors').findOne({kind:'term',id});
     if(!row?.enabled)return {status:'disabled',links:[],partial:false};
     const limit=this.parseLimit(rawLimit,50);const links=new Map<string,Profile['links'][number]>();
     const pending:Promise<void>[]=[];let captureError:unknown;
@@ -215,8 +327,9 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
           const found=await page.evaluate(()=>Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href]')).map(a=>a.getAttribute('href')||'')
             .filter(h=>/^\/(p|reel)\/[A-Za-z0-9_-]+\/?(?:\?.*)?$/.test(h)).map(h=>{const m=h.match(/^\/(p|reel)\/([A-Za-z0-9_-]+)/)!;
               return{shortcode:m[2],type:m[1]==='reel'?'reel' as const:'post' as const,url:`https://www.instagram.com/${m[1]}/${m[2]}/`};}));
-          for(const item of found)links.set(item.shortcode,item);
-          await this.database.captureLinks(found,`term:${id}`);
+          const fresh=found.filter(item=>!links.has(item.shortcode)).slice(0,Math.max(0,limit-links.size));
+          for(const item of fresh)links.set(item.shortcode,item);
+          await this.database.captureLinks(fresh,`term:${id}`);
         };
         await scan();await this.scrollForMore(page,()=>links.size,limit,pending,scan);await Promise.all(pending);if(captureError)throw captureError;
         return {status:links.size?'partial':'unavailable',links:[...links.values()].slice(0,limit),partial:true,
@@ -226,12 +339,15 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
         const operation=new URLSearchParams(response.request().postData()||'').get('fb_api_req_friendly_name')||'';
         if(!u.pathname.includes('/fbsearch/')&&!u.pathname.includes('/tags/')&&!/search|keyword|hashtag/i.test(operation))return;
         pending.push(response.json().catch(()=>null).then(async payload=>{
-          const media=extractMedia(payload);for(const item of media){links.set(item.shortcode,item);await this.database.saveMedia(item);}
-          await this.database.captureLinks(media,`term:${id}`);
+          const media=extractMedia(payload);const fresh=media.filter(item=>!links.has(item.shortcode))
+            .slice(0,Math.max(0,limit-links.size));
+          for(const item of fresh){links.set(item.shortcode,item);await this.database.saveMedia(item);}
+          await this.database.captureLinks(fresh,`term:${id}`);
         }).catch(error=>{captureError=error;}));
       }));
     }catch(error){if(!(error instanceof NotFoundException))throw error;result={status:'unavailable',links:[],partial:true,reason:'keyword_search_not_exposed'};}
-    await this.database.query('UPDATE monitored_terms SET last_scanned_at=now(),last_search_status=$2,last_search_error=$3 WHERE id=$1',[id,result.status,result.reason]);
+    await this.database.collection('monitors').updateOne({kind:'term',id},{$set:{last_scanned_at:new Date().toISOString(),
+      last_search_status:result.status,last_search_error:result.reason}});
     result.links=await this.database.visibleLinks(result.links);
     return result;
   }
@@ -257,7 +373,9 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
 
   async comments(shortcode: string, rawLimit?: string): Promise<CommentsResult> {
     const limit = this.engagementLimit(rawLimit, 200);
-    return this.mediaPage(shortcode, 'post', (page, appId, media) => this.collectComments(page, appId, media.shortcode, limit));
+    const progress = await this.database.commentProgress(shortcode);
+    return this.mediaPage(shortcode, progress.type,
+      (page, appId, media) => this.collectComments(page, appId, media.shortcode, limit, true));
   }
 
   async likes(shortcode: string, rawLimit?: string): Promise<LikesResult> {
@@ -265,22 +383,30 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
     return this.mediaPage(shortcode, 'post', (page, appId, media) => this.collectLikes(page, appId, media.shortcode, limit, media.metrics?.likeCount ?? null));
   }
 
-  private async collectComments(page: Page, appId: string | undefined, shortcode: string, limit: number): Promise<CommentsResult> {
+  private async collectComments(page: InstagramTransport, appId: string | undefined, shortcode: string, limit: number,
+    resume = false): Promise<CommentsResult> {
     const geography=await this.database.geography(shortcode);
     if(geography?.status==='excluded'){
       const unavailable:CollectionCoverage={status:'unavailable',collected:0,nextCursor:null,reason:`geographic_filter:${geography.reason}`};
       const filtered:CommentsResult={shortcode,comments:[],coverage:unavailable,repliesCoverage:unavailable,partial:true};
       await this.database.saveComments(shortcode,[],filtered);return filtered;
     }
-    const comments = new Map<string, Comment>();
-    const coverage: CollectionCoverage = { status: 'partial', collected: 0, nextCursor: null, reason: 'limit_reached' };
-    const repliesCoverage: CollectionCoverage = { status: 'partial', collected: 0, nextCursor: null, reason: 'not_fully_enumerated' };
-    const result = (): CommentsResult => ({ shortcode, comments: [...comments.values()], coverage: { ...coverage, collected: comments.size }, repliesCoverage: { ...repliesCoverage }, partial: coverage.status !== 'complete' || repliesCoverage.status !== 'complete' });
+    const progress = resume ? await this.database.commentProgress(shortcode) : null;
+    const comments = new Map<string, Comment>((progress?.comments ?? []).map(comment => [comment.id, comment]));
+    const targetCount = comments.size + limit;
+    const coverage: CollectionCoverage = progress?.coverage?.status === 'complete'
+      ? { ...progress.coverage } : { status: 'partial', collected: 0,
+        nextCursor: progress?.coverage?.nextCursor ?? null, reason: 'limit_reached' };
+    const threads = structuredClone(progress?.repliesCoverage?.threads ?? {});
+    const repliesCoverage: CollectionCoverage = { status: 'partial', collected: 0, nextCursor: null,
+      threads, reason: 'not_fully_enumerated' };
+    const result = (): CommentsResult => ({ shortcode, comments: [...comments.values()], coverage: { ...coverage, collected: comments.size }, repliesCoverage: structuredClone(repliesCoverage), partial: coverage.status !== 'complete' || repliesCoverage.status !== 'complete' });
     const mediaId = shortcodeToMediaId(shortcode);
-    let cursor: string | null = null; let cursorName = 'min_id';
+    let cursor: string | null = progress?.coverage?.nextCursor ?? null;
+    let cursorName: 'min_id' | 'max_id' = progress?.coverage?.cursorName ?? 'min_id';
     const visited = new Set<string>();
-    for (let pageNumber = 0; pageNumber < 50 && comments.size < limit; pageNumber++) {
-      const query = new URLSearchParams({ can_support_threading: 'true', permalink_enabled: 'false' });
+    for (let pageNumber = 0; coverage.status !== 'complete' && pageNumber < 50 && comments.size < targetCount; pageNumber++) {
+      const query = new URLSearchParams({ can_support_threading: 'true', sort_order: 'popular' });
       if (cursor) query.set(cursorName, cursor);
       try {
         const payload = await instagramJson(page, `/api/v1/media/${mediaId}/comments/?${query}`, appId);
@@ -291,48 +417,69 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
         cursorName = payload.next_min_id != null ? 'min_id' : 'max_id';
         cursor = typeof next === 'string' && next ? next : null;
         coverage.nextCursor = cursor;
-        if (payload.has_more_comments === false && payload.has_more_headload_comments !== true) {
-          coverage.status = 'complete'; coverage.reason = null;
+        coverage.cursorName = cursorName;
+        const hasMore = payload.has_more_comments === true || payload.has_more_headload_comments === true;
+        const ended = !hasMore && ((payload.has_more_comments === false && payload.has_more_headload_comments === false) ||
+          !cursor && (payload.has_more_comments === false || payload.has_more_headload_comments === false));
+        if (ended) {
+          coverage.status = 'complete'; coverage.reason = null; coverage.nextCursor = null;
         } else if (!cursor) coverage.reason = 'pagination_not_exposed';
+        else if (visited.has(cursor)) coverage.reason = 'pagination_stalled';
         await this.database.saveComments(shortcode, parsed, result());
         if (coverage.status === 'complete' || !cursor || visited.has(cursor)) break;
-        visited.add(cursor); await page.waitForTimeout(1000);
+        visited.add(cursor);
       } catch (error) {
         if (!(error instanceof ContentUnavailable)) throw error;
         coverage.status = comments.size ? 'partial' : 'unavailable'; coverage.reason = error.reason; break;
       }
     }
     let allReplies = coverage.status === 'complete';
-    for (const parent of [...comments.values()].filter(c => !c.parentId)) {
-      let loaded = [...comments.values()].filter(c => c.parentId === parent.id).length;
-      if (parent.replyCount === null || parent.replyCount === undefined) { allReplies = false; continue; }
-      if (loaded >= parent.replyCount) continue;
-      let next: string | null = null; const seen = new Set<string>();
-      for (let step = 0; step < 50 && comments.size < limit && loaded < parent.replyCount; step++) {
+    for (const parent of coverage.status === 'complete' ? [...comments.values()].filter(c => !c.parentId) : []) {
+      const loaded = [...comments.values()].filter(c => c.parentId === parent.id).length;
+      const thread = threads[parent.id] ??= { complete: parent.replyCount === 0 && loaded === 0,
+        nextCursor: null, cursorName: 'max_id' };
+      if (thread.complete) continue;
+      let next: string | null = thread.nextCursor;
+      let cursorName: 'min_id' | 'max_id' = thread.cursorName;
+      const seen = new Set<string>();
+      if (next) seen.add(next);
+      for (let step = 0; step < 50 && comments.size < targetCount; step++) {
         try {
-          const suffix: string = next ? `?max_id=${encodeURIComponent(next)}` : '';
-          const payload = await instagramJson(page, `/api/v1/media/${mediaId}/comments/${parent.id}/child_comments/${suffix}`, appId);
+          const query = new URLSearchParams({ is_chronological: 'true', paging_direction: 'view_more' });
+          if (next) query.set(cursorName, next);
+          const payload = await instagramJson(page,
+            `/api/v1/media/${mediaId}/comments/${parent.id}/child_comments/?${query}`, appId);
           const items = payload.child_comments ?? payload.comments;
           if (!Array.isArray(items)) throw new ContentUnavailable('replies_not_exposed');
           const parsed = items.map(item => parseComment(item,parent.id,shortcode)).filter((c): c is Comment => !!c);
           for (const c of parsed) comments.set(c.id,c);
-          loaded = [...comments.values()].filter(c => c.parentId === parent.id).length;
-          next = typeof payload.next_max_id === 'string' ? payload.next_max_id : null;
+          cursorName = typeof payload.next_min_id === 'string' ? 'min_id' : 'max_id';
+          const cursor = payload.next_min_id ?? payload.next_max_id;
+          next = typeof cursor === 'string' && cursor ? cursor : null;
+          const hasMore = payload.has_more_tail_child_comments === true || payload.has_more_head_child_comments === true;
+          const ended = !hasMore && ((payload.has_more_tail_child_comments === false &&
+            payload.has_more_head_child_comments === false) ||
+            !next && (payload.has_more_tail_child_comments === false || payload.has_more_head_child_comments === false));
+          thread.complete = ended;
+          thread.nextCursor = ended ? null : next;
+          thread.cursorName = cursorName;
+          if (!ended && !next) repliesCoverage.reason = 'reply_pagination_not_exposed';
+          else if (!ended && seen.has(next!)) repliesCoverage.reason = 'reply_pagination_stalled';
           await this.database.saveComments(shortcode,parsed,result());
-          if (!next || seen.has(next)) break;
-          seen.add(next); await page.waitForTimeout(1000);
+          if (ended || !next || seen.has(next)) break;
+          seen.add(next);
         } catch (error) { if (!(error instanceof ContentUnavailable)) throw error; repliesCoverage.reason=error.reason; break; }
       }
-      if (loaded < parent.replyCount) allReplies = false;
+      if (!thread.complete) allReplies = false;
     }
     repliesCoverage.collected = [...comments.values()].filter(c => c.parentId).length;
     if (allReplies) { repliesCoverage.status = 'complete'; repliesCoverage.reason = null; }
-    const final = result();
+    const final = { ...result(), finalSnapshot: !resume };
     await this.database.saveComments(shortcode,final.comments,final);
     return final;
   }
 
-  private async collectLikes(page: Page, appId: string | undefined, shortcode: string, limit: number, total: number | null): Promise<LikesResult> {
+  private async collectLikes(page: InstagramTransport, appId: string | undefined, shortcode: string, limit: number, total: number | null): Promise<LikesResult> {
     const geography=await this.database.geography(shortcode);
     if(geography?.status==='excluded'){
       const filtered:LikesResult={shortcode,users:[],coverage:{status:'unavailable',collected:0,nextCursor:null,reason:`geographic_filter:${geography.reason}`},partial:true};
@@ -354,7 +501,7 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
         else if (!cursor) coverage.reason='instagram_list_may_be_limited';
         await this.database.saveLikes(result());
         if (coverage.status === 'complete' || !cursor || visited.has(cursor)) break;
-        visited.add(cursor); await page.waitForTimeout(1000);
+        visited.add(cursor);
       } catch (error) {
         if (!(error instanceof ContentUnavailable)) throw error;
         coverage.status = users.size ? 'partial' : 'unavailable'; coverage.reason = error.reason; break;
@@ -363,8 +510,12 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
     const final = result(); await this.database.saveLikes(final); return final;
   }
 
-  sessionStatus() {
-    return this.session.status();
+  sessionStatus(account?: string) {
+    return (account ? this.accountSession(validateUsername(account)) : this.session).status();
+  }
+
+  readSessionStatus(account?: string) {
+    return (account ? this.accountSession(validateUsername(account)) : this.session).readStatus();
   }
 
   async reloadSession() {
@@ -376,5 +527,6 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
   async onModuleDestroy(): Promise<void> {
     if (this.timer) clearInterval(this.timer);
     await this.session.close();
+    await Promise.all([...this.accountSessions.values()].map(session => session.close()));
   }
 }

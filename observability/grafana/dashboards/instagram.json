@@ -3,7 +3,7 @@
   "uid": "instagram-api",
   "title": "Instagram API — operações",
   "schemaVersion": 39,
-  "version": 2,
+  "version": 3,
   "editable": true,
   "refresh": "5s",
   "time": {
@@ -12,7 +12,9 @@
   },
   "tags": [
     "instagram",
-    "logs"
+    "logs",
+    "metrics",
+    "operations"
   ],
   "templating": {
     "list": [
@@ -113,6 +115,199 @@
         "sortOrder": "Descending",
         "enableLogDetails": true
       }
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Serviços disponíveis",
+      "gridPos": {
+        "x": 0,
+        "y": 32,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "instagram-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "probe_success{job=~\"services|tcp-services\"}",
+          "legendFormat": "{{instance}} {{state}}"
+        }
+      ],
+      "fieldConfig": {}
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Coleta e MongoDB disponíveis",
+      "gridPos": {
+        "x": 12,
+        "y": 32,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "instagram-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "up{job=~\"instagram-api|mongodb\"}",
+          "legendFormat": "{{instance}} {{state}}"
+        }
+      ],
+      "fieldConfig": {}
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Trabalhos por estado",
+      "gridPos": {
+        "x": 0,
+        "y": 40,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "instagram-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "instagram_jobs",
+          "legendFormat": "{{instance}} {{state}}"
+        }
+      ],
+      "fieldConfig": {}
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Dados armazenados",
+      "gridPos": {
+        "x": 12,
+        "y": 40,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "instagram-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "instagram_posts or instagram_comments or instagram_capture_receipts or instagram_social_snapshots",
+          "legendFormat": "{{instance}} {{state}}"
+        }
+      ],
+      "fieldConfig": {}
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "Tempo desde a última captura",
+      "gridPos": {
+        "x": 0,
+        "y": 48,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "instagram-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "time() - instagram_last_capture_timestamp_seconds",
+          "legendFormat": "{{instance}} {{state}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        }
+      }
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "Perfis com seguidores observados",
+      "gridPos": {
+        "x": 12,
+        "y": 48,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "instagram-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "instagram_observed_profiles",
+          "legendFormat": "{{instance}} {{state}}"
+        }
+      ],
+      "fieldConfig": {}
+    },
+    {
+      "id": 16,
+      "type": "timeseries",
+      "title": "Alertas ativos",
+      "gridPos": {
+        "x": 0,
+        "y": 56,
+        "w": 24,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "instagram-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "ALERTS{alertstate=\"firing\"}",
+          "legendFormat": "{{instance}} {{state}}"
+        }
+      ],
+      "fieldConfig": {}
+    },
+    {
+      "id": 17,
+      "type": "timeseries",
+      "title": "Bloqueios do Instagram por conta",
+      "description": "Conta apenas limites reais detectados (HTTP 429/403 ou erro instagram_rate_limited). Falhas de navegação aparecem no painel de logs abaixo.",
+      "gridPos": { "x": 0, "y": 64, "w": 12, "h": 8 },
+      "datasource": { "type": "loki", "uid": "instagram-loki" },
+      "targets": [{ "refId": "A", "expr": "sum by (account) (count_over_time({service=\"instagram-api\"} | json | event=\"instagram_block_detected\" [5m]))", "legendFormat": "{{account}}" }]
+    },
+    {
+      "id": 18,
+      "type": "timeseries",
+      "title": "Métricas e avanço da descoberta",
+      "description": "Eventos de métricas capturadas e varreduras de perfil concluídas parcialmente.",
+      "gridPos": { "x": 12, "y": 64, "w": 12, "h": 8 },
+      "datasource": { "type": "loki", "uid": "instagram-loki" },
+      "targets": [{ "refId": "A", "expr": "sum by (account, event) (count_over_time({service=\"instagram-api\"} | json | event=~\"profile_metric_collected|profile_discovery_continues\" [5m]))", "legendFormat": "{{account}} {{event}}" }]
+    },
+    {
+      "id": 19,
+      "type": "logs",
+      "title": "Bloqueios, retomadas e métricas por conta",
+      "description": "Mostra retryAt, duração da pausa, conta, publicações descobertas e medições. Use o filtro acima para localizar uma conta.",
+      "gridPos": { "x": 0, "y": 72, "w": 24, "h": 12 },
+      "datasource": { "type": "loki", "uid": "instagram-loki" },
+      "targets": [{ "refId": "A", "expr": "{service=\"instagram-api\"} |= \"$job\" | json | event=~\"instagram_block_detected|instagram_retry_resumed|instagram_request_error|instagram_http_error|instagram_http_request|publication_mapping_progress|profile_discovery_continues|profile_metric_collected|job_retry_scheduled\"" }],
+      "options": { "showTime": true, "showLabels": false, "wrapLogMessage": true, "sortOrder": "Descending", "enableLogDetails": true }
     }
   ]
 }

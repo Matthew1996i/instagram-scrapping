@@ -1,5 +1,5 @@
 import { HttpException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
-import { chromium as playwrightChromium, type Browser, type BrowserContext, type Page } from 'playwright';
+import { chromium as playwrightChromium, request, type APIRequestContext, type Browser, type BrowserContext, type Page } from 'playwright';
 import { chromium } from 'patchright';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
@@ -7,6 +7,8 @@ import { dirname, resolve } from 'node:path';
 import { positiveInteger } from './config';
 import { AuthFailure, authException, SessionExpired } from './auth-errors';
 import { hasSession, INSTAGRAM_ORIGIN, loginWithPassword, pageAuthState, resolvePageChallenge } from './browser-auth';
+import { ContentUnavailable, type InstagramApi } from './instagram-content';
+import { InstagramHttp } from './instagram-http';
 import { solveLocalCaptcha } from './local-captcha';
 import type { ChallengeKind } from './challenge';
 import { logger } from './logging';
@@ -20,6 +22,7 @@ export function sessionOptions(env: NodeJS.ProcessEnv = process.env) {
     profileDir: resolve(env.AUTOMATION_PROFILE_DIR || './data/automation-profile'),
     audioUrl: env.CAPTCHA_AUDIO_URL || undefined,
     delayMs: positiveInteger(env.REQUEST_DELAY_MS, 10000, 'REQUEST_DELAY_MS'),
+    httpDelayMs: positiveInteger(env.HTTP_REQUEST_DELAY_MS, 1000, 'HTTP_REQUEST_DELAY_MS'),
     rateLimitMs: positiveInteger(env.RATE_LIMIT_COOLDOWN_SECONDS, 3600, 'RATE_LIMIT_COOLDOWN_SECONDS') * 1000,
     retryMs: positiveInteger(env.LOGIN_RETRY_SECONDS, 60, 'LOGIN_RETRY_SECONDS') * 1000,
     maxFailures: positiveInteger(env.LOGIN_MAX_ATTEMPTS, 3, 'LOGIN_MAX_ATTEMPTS'),
@@ -27,12 +30,16 @@ export function sessionOptions(env: NodeJS.ProcessEnv = process.env) {
   };
 }
 
-type Options = ReturnType<typeof sessionOptions>;
+type Options = ReturnType<typeof sessionOptions> & { seedSessionFile?: string; account?: string };
 type FailureState = {
   failures: number; reason: string | null; blocked: boolean; nextRetryAt: string | null;
+  rateLimitFailures: number;
   challenge: { kind: ChallengeKind; detectedAt: string } | null;
 };
-const emptyFailure = (): FailureState => ({ failures: 0, reason: null, blocked: false, nextRetryAt: null, challenge: null });
+const emptyFailure = (): FailureState => ({ failures: 0, reason: null, blocked: false, nextRetryAt: null,
+  rateLimitFailures: 0, challenge: null });
+export const rateLimitCooldownMs = (failures: number) =>
+  [15, 45, 60, 180][Math.min(Math.max(failures - 1, 0), 3)] * 60_000;
 
 const defaultRuntime = {
   launch: async (headless: boolean, profileDir: string): Promise<Browser> => {
@@ -41,6 +48,7 @@ const defaultRuntime = {
     });
     return context.browser() as unknown as Browser;
   },
+  http: (storageState: Awaited<ReturnType<BrowserContext['storageState']>>) => request.newContext({ storageState }),
   login: loginWithPassword,
   inspect: pageAuthState,
   resolveChallenge: resolvePageChallenge,
@@ -53,21 +61,27 @@ const defaultRuntime = {
 export class InstagramSession {
   private browser?: Browser;
   private context?: BrowserContext;
+  private http?: APIRequestContext;
+  private readonly retainedPages = new Map<string, Page>();
   private tail: Promise<unknown> = Promise.resolve();
   private pending = 0;
   private closing = false;
   private loaded = false;
+  private loadingFailure?: Promise<void>;
+  private validateOnMaintain = false;
   private failure = emptyFailure();
   private state: 'uninitialized' | 'authenticating' | 'authenticated' | 'cooldown' | 'blocked' | 'closed' = 'uninitialized';
   private readonly pacer: CollectionPacer;
   private verifiedAt: number | null = null;
   private readonly runtime: typeof defaultRuntime;
   private readonly stateFile: string;
-  private readonly log = logger().child({component:'authentication'});
+  private readonly log;
 
-  constructor(private readonly options = sessionOptions(), runtime: Partial<typeof defaultRuntime> = {}) {
+  constructor(private readonly options: Options = sessionOptions(), runtime: Partial<typeof defaultRuntime> = {},
+    sharedPacer?: CollectionPacer) {
     this.runtime = { ...defaultRuntime, ...runtime };
-    this.pacer = new CollectionPacer(options.delayMs, this.runtime.now, this.runtime.sleep);
+    this.log = logger().child({component:'authentication',account: options.account ?? 'default'});
+    this.pacer = sharedPacer ?? new CollectionPacer(options.delayMs, this.runtime.now, this.runtime.sleep);
     this.stateFile = `${options.sessionFile}.status.json`;
   }
 
@@ -80,6 +94,7 @@ export class InstagramSession {
       lastError: this.failure.reason, challenge: this.failure.challenge,
       lastAuthenticatedAt: this.verifiedAt === null ? null : new Date(this.verifiedAt).toISOString(),
       requestIntervalMs: this.options.delayMs,
+      httpRequestIntervalMs: this.options.httpDelayMs,
     };
   }
 
@@ -100,8 +115,19 @@ export class InstagramSession {
     await rename(temp, file);
   }
 
+  async readStatus() {
+    await this.loadFailure();
+    return this.status();
+  }
+
   private async loadFailure(): Promise<void> {
     if (this.loaded) return;
+    // The dispatcher and a worker can restore this state concurrently at startup.
+    this.loadingFailure ??= this.restoreFailure();
+    await this.loadingFailure;
+  }
+
+  private async restoreFailure(): Promise<void> {
     try {
       const data = JSON.parse(await readFile(this.stateFile, 'utf8')) as FailureState;
       if (!Number.isSafeInteger(data.failures) || data.failures < 0 || typeof data.blocked !== 'boolean' ||
@@ -110,6 +136,14 @@ export class InstagramSession {
           !(data.challenge === null || (['captcha', 'verification'].includes(data.challenge.kind) &&
             Number.isFinite(Date.parse(data.challenge.detectedAt))))) throw new Error('invalid state');
       this.failure = data;
+      data.rateLimitFailures = Number.isSafeInteger(data.rateLimitFailures) && data.rateLimitFailures >= 0
+        ? data.rateLimitFailures : 0;
+      // A navigation error is not evidence of a platform rate limit.
+      if (data.blocked && data.reason === 'instagram_request_failed') {
+        data.blocked = false;
+        data.nextRetryAt = new Date(this.runtime.now() + Math.min(this.options.retryMs, 300_000)).toISOString();
+        await this.writeJson(this.stateFile, data);
+      }
       if (data.failures) this.state = data.blocked ? 'blocked' : 'cooldown';
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
@@ -128,16 +162,25 @@ export class InstagramSession {
 
   private async fail(error: AuthFailure): Promise<never> {
     const failures = this.failure.failures + 1;
-    const blocked = error.permanent || failures >= this.options.maxFailures;
-    this.log.warn({event:'authentication_failed',reason:error.code,attempts:failures,blocked},'authentication_failed');
     const rateLimited = error.code === 'instagram_rate_limited';
-    const delay = Math.max(error.retryAfterMs, Math.min((rateLimited ? this.options.rateLimitMs : this.options.retryMs) * 2 ** (failures - 1), rateLimited ? 86_400_000 : 3_600_000));
+    const requestFailed = error.code === 'instagram_request_failed';
+    const transient = rateLimited || requestFailed;
+    const rateLimitFailures = this.failure.rateLimitFailures + (rateLimited ? 1 : 0);
+    const blocked = error.permanent || (!transient && failures >= this.options.maxFailures);
+    const delay = Math.max(error.retryAfterMs, rateLimited ? rateLimitCooldownMs(rateLimitFailures)
+      : requestFailed ? Math.min(this.options.retryMs * 2 ** Math.min(failures - 1, 4), 300_000)
+      : Math.min(this.options.retryMs * 2 ** (failures - 1), 3_600_000));
     this.failure = {
-      failures, reason: error.code, blocked,
+      failures, rateLimitFailures, reason: error.code, blocked,
       nextRetryAt: blocked ? null : new Date(this.runtime.now() + delay).toISOString(),
       challenge: error.challenge ? { kind: error.challenge, detectedAt: new Date(this.runtime.now()).toISOString() } : null,
     };
     this.state = blocked ? 'blocked' : 'cooldown';
+    this.log.warn({ event: rateLimited ? 'instagram_block_detected' : 'authentication_failed',
+      reason: error.code, attempts: failures, blocked, cooldownSeconds: blocked ? null : Math.ceil(delay / 1000),
+      instagramRetryAfterSeconds: error.retryAfterMs > 0 ? Math.ceil(error.retryAfterMs / 1000) : null,
+      retryAt: this.failure.nextRetryAt, browserKeptOpen: !!this.browser?.isConnected() },
+    rateLimited ? 'instagram_block_detected' : 'authentication_failed');
     // Keep failed authentication attempts out of the successful session snapshot.
     await this.writeJson(this.stateFile, this.failure).catch(() => {
       this.failure.blocked = true;
@@ -148,19 +191,34 @@ export class InstagramSession {
     throw authException(this.failure.reason!, error.challenge, this.failure.nextRetryAt);
   }
 
-  private async getContext(): Promise<BrowserContext> {
-    if (this.context && this.browser?.isConnected()) return this.context;
-    this.context = undefined;
-    try {
-      this.browser = await this.runtime.launch(this.options.headless, this.options.profileDir);
-      let storageState: Awaited<ReturnType<BrowserContext['storageState']>> | undefined;
+  private async savedStorage(): Promise<Awaited<ReturnType<BrowserContext['storageState']>> | undefined> {
       try {
-        storageState = JSON.parse(await readFile(this.options.sessionFile, 'utf8'));
+        return JSON.parse(await readFile(this.options.sessionFile, 'utf8'));
       } catch (error) {
-        if (!(error instanceof SyntaxError) && (error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT' && this.options.seedSessionFile) {
+          try { return JSON.parse(await readFile(this.options.seedSessionFile, 'utf8')); }
+          catch (seedError) {
+            if ((seedError as NodeJS.ErrnoException).code !== 'ENOENT' && !(seedError instanceof SyntaxError))
+              throw new AuthFailure('session_file_unreadable', undefined, true);
+          }
+        }
+        else if (!(error instanceof SyntaxError) && (error as NodeJS.ErrnoException).code !== 'ENOENT') {
           throw new AuthFailure('session_file_unreadable', undefined, true);
         }
       }
+    return undefined;
+  }
+
+  private async getContext(): Promise<BrowserContext> {
+    if (this.context && this.browser?.isConnected()) {
+      if (this.http) await this.context.addCookies((await this.http.storageState()).cookies);
+      return this.context;
+    }
+    this.context = undefined;
+    this.retainedPages.clear();
+    try {
+      this.browser = await this.runtime.launch(this.options.headless, this.options.profileDir);
+      const storageState = await this.savedStorage();
       this.context = this.browser.contexts?.()[0];
       if (this.context) {
         if (storageState && !(await hasSession(this.context))) await this.context.setStorageState(storageState);
@@ -192,27 +250,89 @@ export class InstagramSession {
     }
   }
 
-  private async accept(context: BrowserContext): Promise<void> {
+  private async accept(context: Pick<BrowserContext, 'storageState'>): Promise<void> {
     try {
       await this.writeJson(this.options.sessionFile, await context.storageState());
-      await this.writeJson(this.stateFile, emptyFailure());
+      await this.writeJson(this.stateFile, { ...emptyFailure(), rateLimitFailures: this.failure.rateLimitFailures });
     } catch { throw new AuthFailure('session_storage_failed', undefined, true); }
-    this.failure = emptyFailure();
+    this.failure = { ...emptyFailure(), rateLimitFailures: this.failure.rateLimitFailures };
+    if (context === this.context && this.http) {
+      await this.http.dispose(); this.http = undefined;
+    }
     this.verifiedAt = this.runtime.now();
     this.state = 'authenticated';
   }
 
-  run<T>(url: string, extract: (page: Page) => Promise<T>, observe?: (page: Page) => void): Promise<T> {
+  runApi<Result>(extract: (api: InstagramApi) => Promise<Result>): Promise<Result> {
     return this.enqueue(async () => {
       await this.loadFailure();
       this.assertAllowed();
+      try {
+        let refreshed = false;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          if (!this.http) {
+            let storage = this.context && this.browser?.isConnected()
+              ? await this.context.storageState() : await this.savedStorage();
+            const valid = storage?.cookies.some(cookie => cookie.name === 'sessionid' && cookie.value &&
+              ['.instagram.com', 'instagram.com', 'www.instagram.com'].includes(cookie.domain) &&
+              (cookie.expires === -1 || cookie.expires * 1000 > this.runtime.now()));
+            if (!valid) {
+              const browser = await this.getContext();
+              await this.authenticate(browser);
+              await this.accept(browser);
+              storage = await browser.storageState();
+              refreshed = true;
+            }
+            this.http = await this.runtime.http(storage!);
+          }
+          const http = this.http;
+          try {
+            const api = new InstagramHttp(http, () => this.pacer.wait(() => this.assertAllowed(), this.options.httpDelayMs),
+              fields => this.log.info(fields, 'instagram_http_request'));
+            const result = await extract(api);
+            await this.accept(http);
+            return result;
+          } catch (error) {
+            if (!(error instanceof SessionExpired)) throw error;
+            await http.dispose(); this.http = undefined;
+            if (refreshed || attempt > 0) throw new AuthFailure('session_expired_after_login');
+            const browser = await this.getContext();
+            await this.authenticate(browser);
+            await this.accept(browser);
+            refreshed = true;
+          }
+        }
+        throw new AuthFailure('session_expired_after_login');
+      } catch (error) {
+        if (error instanceof AuthFailure) return this.fail(error);
+        if (error instanceof HttpException || error instanceof ContentUnavailable) throw error;
+        if (this.closing) throw new ServiceUnavailableException('Instagram session is shutting down');
+        this.log.warn({ event: 'instagram_http_error', error: error instanceof Error
+          ? error.message.split('\n')[0].replace(/https?:\/\/\S+/g, '[url]').slice(0, 180) : 'unknown' }, 'instagram_http_error');
+        return this.fail(new AuthFailure('instagram_request_failed'));
+      }
+    });
+  }
+
+  run<T>(url: string, extract: (page: Page) => Promise<T>, observe?: (page: Page) => void,
+    retainPage?: (result: T) => boolean): Promise<T> {
+    return this.enqueue(async () => {
+      await this.loadFailure();
+      this.assertAllowed();
+      if (this.failure.reason === 'instagram_rate_limited')
+        this.log.info({ event: 'instagram_retry_resumed', previousRetryAt: this.failure.nextRetryAt,
+          browserKeptOpen: !!this.browser?.isConnected() }, 'instagram_retry_resumed');
       try {
         const context = await this.getContext();
         let loggedIn = false;
         if (!(await hasSession(context))) { await this.authenticate(context); loggedIn = true; }
         // At most one credential submission and one replay for each requested operation.
         for (let attempt = 0; attempt < 2; attempt++) {
-          const page = await context.newPage();
+          const saved = retainPage ? this.retainedPages.get(url) : undefined;
+          const reused = !!saved && !saved.isClosed();
+          const page = reused ? saved : await context.newPage();
+          if (reused) page.removeAllListeners('response');
+          else this.retainedPages.delete(url);
           let rateLimit: AuthFailure | undefined;
           bindPacing(page, () => this.pacer.wait(() => { this.assertAllowed(); if (rateLimit) throw rateLimit; }));
           page.on?.('response', response => {
@@ -221,11 +341,12 @@ export class InstagramSession {
               rateLimit = new AuthFailure('instagram_rate_limited', undefined, false, retryAfterMs(response.headers()['retry-after'], this.runtime.now()));
           });
           let retry = false;
+          let keepPage = false;
           try {
             observe?.(page);
             await pace(page);
-            let response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 });
-            await page.waitForLoadState('load', { timeout: 8000 }).catch(() => undefined);
+            let response = reused ? null : await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+            if (!reused) await page.waitForLoadState('load', { timeout: 8000 }).catch(() => undefined);
             const state = await this.runtime.inspect(page);
             if (state.challenge) {
               await this.runtime.resolveChallenge(page, (p) => this.runtime.solve(p, this.options.audioUrl));
@@ -241,25 +362,44 @@ export class InstagramSession {
               await this.accept(context);
               throw new NotFoundException('Instagram page unavailable');
             }
-            if (!response?.ok()) throw new ServiceUnavailableException(`Instagram returned HTTP ${response?.status() ?? 'unknown'}`);
+            if (!reused && !response?.ok()) throw new ServiceUnavailableException(`Instagram returned HTTP ${response?.status() ?? 'unknown'}`);
             const result = await extract(page);
             if (rateLimit) throw rateLimit;
             const after = await this.runtime.inspect(page);
             if (after.challenge) throw new AuthFailure('challenge_during_collection', after.challenge);
             if (after.login || !(await hasSession(context))) throw new SessionExpired();
             await this.accept(context);
+            keepPage = !!retainPage?.(result);
+            if (keepPage) this.retainedPages.set(url, page);
             return result;
           } catch (error) {
-            if (!(error instanceof SessionExpired)) throw error;
+            if (!(error instanceof SessionExpired)) {
+              if (retainPage && !page.isClosed() && (rateLimit ||
+                  error instanceof AuthFailure && error.code === 'instagram_rate_limited' ||
+                  !(error instanceof AuthFailure) && !(error instanceof HttpException))) {
+                keepPage = true;
+                this.retainedPages.set(url, page);
+              }
+              throw rateLimit ?? error;
+            }
             if (loggedIn || attempt > 0) throw new AuthFailure('session_expired_after_login');
             retry = true;
-          } finally { await page.close().catch(() => undefined); }
+          } finally {
+            if (!keepPage) {
+              this.retainedPages.delete(url);
+              await page.close().catch(() => undefined);
+            }
+          }
           if (retry) { await this.authenticate(context); loggedIn = true; }
         }
         throw new AuthFailure('session_expired_after_login');
       } catch (error) {
         if (error instanceof AuthFailure) return this.fail(error);
         if (error instanceof HttpException) throw error;
+        if (this.closing) throw new ServiceUnavailableException('Instagram session is shutting down');
+        const detail = error instanceof Error ? error.message.split('\n')[0] : String(error);
+        this.log.warn({ event: 'instagram_request_error', error: detail.slice(0, 180) },
+          'instagram_request_error');
         return this.fail(new AuthFailure('instagram_request_failed'));
       }
     });
@@ -270,7 +410,15 @@ export class InstagramSession {
     await this.loadFailure();
     if (this.failure.blocked || (this.failure.nextRetryAt && Date.parse(this.failure.nextRetryAt) > this.runtime.now())) return;
     if (!this.failure.failures && this.verifiedAt !== null && this.runtime.now() - this.verifiedAt < this.options.checkMs) return;
+    // Actual API calls validate saved sessions. Idle maintenance need not open a page.
+    if (!this.failure.failures && !this.validateOnMaintain) {
+      const storage = await this.savedStorage();
+      if (storage?.cookies.some(cookie => cookie.name === 'sessionid' && cookie.value &&
+        ['.instagram.com', 'instagram.com', 'www.instagram.com'].includes(cookie.domain) &&
+        (cookie.expires === -1 || cookie.expires * 1000 > this.runtime.now()))) return;
+    }
     await this.run(`${INSTAGRAM_ORIGIN}/`, async () => undefined);
+    this.validateOnMaintain = false;
   }
 
   reload() {
@@ -278,19 +426,26 @@ export class InstagramSession {
       await this.loadFailure();
       // A manual reload must not bypass a platform cooldown.
       if (this.failure.reason === 'instagram_rate_limited') this.assertAllowed();
+      await this.http?.dispose(); this.http = undefined;
       await this.browser?.close();
       this.browser = undefined; this.context = undefined;
+      this.retainedPages.clear();
       await this.writeJson(this.stateFile, emptyFailure());
       this.failure = emptyFailure(); this.loaded = true;
       this.verifiedAt = null; this.state = 'uninitialized';
+      this.validateOnMaintain = true;
       return this.status();
     });
   }
 
   async close(): Promise<void> {
     this.closing = true;
+    await this.http?.dispose().catch(() => undefined);
+    this.http = undefined;
     await this.browser?.close().catch(() => undefined);
-    await this.tail;
+    let timeout: NodeJS.Timeout | undefined;
+    await Promise.race([this.tail, new Promise<void>(resolve => { timeout = setTimeout(resolve, 5000); })]);
+    if (timeout) clearTimeout(timeout);
     this.state = 'closed';
   }
 }

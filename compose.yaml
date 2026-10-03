@@ -1,5 +1,38 @@
 services:
+  sms-api:
+    profiles: [containerized-app]
+    build: ./sms-service
+    restart: unless-stopped
+    read_only: true
+    environment:
+      API_KEY: ${API_KEY:?Set API_KEY in .env}
+      TELNYX_PUBLIC_KEY: ${TELNYX_PUBLIC_KEY:-}
+      TELNYX_WEBHOOK_TOKEN: ${TELNYX_WEBHOOK_TOKEN:-}
+      TELNYX_PHONE_NUMBER: ${TELNYX_PHONE_NUMBER:-}
+      TELNYX_INBOX_FILE: /app/data/telnyx-messages.jsonl
+    ports:
+      - "127.0.0.1:3003:3003"
+    volumes:
+      - sms_data:/app/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3003/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+  metrics-web:
+    profiles: [containerized-app]
+    build: ./web
+    restart: unless-stopped
+    environment:
+      INSTAGRAM_API_URL: http://instagram-api:3000
+      API_KEY: ${API_KEY:?Set API_KEY in .env}
+    depends_on:
+      instagram-api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:3002:3002"
   instagram-api:
+    profiles: [containerized-app]
     build: .
     init: true
     restart: unless-stopped
@@ -7,17 +40,20 @@ services:
     env_file: .env
     environment:
       CAPTCHA_AUDIO_URL: http://captcha-audio:8080
-      POSTGRES_HOST: postgres
-      POSTGRES_PORT: 5432
+      MONGODB_URI: mongodb://instagram:${MONGO_PASSWORD:?Set MONGO_PASSWORD in .env}@mongo:27017/instagram?authSource=admin
+      MONGODB_DATABASE: instagram
       REDIS_HOST: redis
       REDIS_PORT: 6379
       HEADLESS: "false"
       AUTOMATION_PROFILE_DIR: /app/browser-profile
       LOG_DIR: /app/data/logs
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://tempo:4318/v1/traces
+      TYPESAFE_API_KEY: ${TYPESAFE_API_KEY:-}
+      JEV_MODEL: ${JEV_MODEL:-jev-1.13.0}
     depends_on:
       captcha-audio:
         condition: service_healthy
-      postgres:
+      mongo:
         condition: service_healthy
       redis:
         condition: service_healthy
@@ -44,6 +80,8 @@ services:
     mem_limit: 768m
     cpus: 1.0
     read_only: true
+    ports:
+      - "127.0.0.1:8080:8080"
     tmpfs:
       - /tmp:size=32m
     healthcheck:
@@ -52,26 +90,29 @@ services:
       timeout: 5s
       retries: 3
       start_period: 30s
-  postgres:
-    image: postgres:17-bookworm
+  mongo:
+    image: mongo:7.0
     restart: unless-stopped
-    environment:
-      POSTGRES_DB: ${POSTGRES_DB:-instagram}
-      POSTGRES_USER: ${POSTGRES_USER:-instagram}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     ports:
-      - "127.0.0.1:${POSTGRES_PORT:-55436}:5432"
+      - "127.0.0.1:27017:27017"
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: instagram
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD:?Set MONGO_PASSWORD in .env}
+      MONGO_INITDB_DATABASE: instagram
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - mongo_data:/data/db
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
+      test: ["CMD-SHELL", "mongosh --quiet --username $$MONGO_INITDB_ROOT_USERNAME --password $$MONGO_INITDB_ROOT_PASSWORD --authenticationDatabase admin --eval 'db.adminCommand({ping:1}).ok' | grep -q 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 20s
   redis:
     image: redis:7.4-alpine
     restart: unless-stopped
     command: ["redis-server", "--appendonly", "yes", "--appendfsync", "always", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
+    ports:
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -92,6 +133,43 @@ services:
       timeout: 5s
       retries: 10
       start_period: 30s
+  tempo:
+    image: grafana/tempo:2.9.0
+    restart: unless-stopped
+    command: ["-config.file=/etc/tempo.yaml"]
+    volumes:
+      - ./observability/tempo.yaml:/etc/tempo.yaml:ro
+      - tempo_data:/var/tempo
+  mongodb-exporter:
+    image: percona/mongodb_exporter:0.53
+    restart: unless-stopped
+    environment:
+      MONGODB_URI: mongodb://mongo:27017/admin
+      MONGODB_USER: instagram
+      MONGODB_PASSWORD: ${MONGO_PASSWORD:?Set MONGO_PASSWORD in .env}
+    depends_on:
+      mongo:
+        condition: service_healthy
+  blackbox:
+    image: quay.io/prometheus/blackbox-exporter:v0.27.0
+    restart: unless-stopped
+    command: ["--config.file=/etc/blackbox_exporter/config.yml"]
+    volumes:
+      - ./observability/blackbox.yaml:/etc/blackbox_exporter/config.yml:ro
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yaml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+    volumes:
+      - ./observability/prometheus.yaml:/etc/prometheus/prometheus.yaml:ro
+      - ./observability/alerts.yaml:/etc/prometheus/alerts.yaml:ro
+      - prometheus_data:/prometheus
+    depends_on:
+      - blackbox
+      - mongodb-exporter
   alloy:
     image: grafana/alloy:v1.20.0
     restart: unless-stopped
@@ -123,15 +201,22 @@ services:
     depends_on:
       loki:
         condition: service_healthy
+      prometheus:
+        condition: service_started
+      tempo:
+        condition: service_started
     healthcheck:
       test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:3000/api/health"]
       interval: 10s
       timeout: 5s
       retries: 10
 volumes:
+  sms_data:
   browser_profile:
-  postgres_data:
+  mongo_data:
   redis_data:
   loki_data:
   alloy_data:
   grafana_data:
+  prometheus_data:
+  tempo_data:

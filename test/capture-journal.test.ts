@@ -6,6 +6,32 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { CaptureJournal, type CaptureEvent } from '../src/capture-journal';
 
+test('a slow account does not hold other captures and replay does not duplicate in-flight files', { timeout: 3000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'instagram-journal-parallel-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  let release!: () => void;
+  let started!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const firstStarted = new Promise<void>(resolve => { started = resolve; });
+  t.after(() => release());
+  const commits: string[] = [];
+  const journal = new CaptureJournal(directory, async event => {
+    const name = String(event.payload);
+    if (name === 'alice-1') { started(); await held; }
+    commits.push(name);
+  }, source => source);
+  const first = journal.save('profile', 'profile:alice', 'alice-1');
+  await firstStarted;
+  const second = journal.save('profile', 'profile:alice', 'alice-2');
+  assert.equal(await journal.replay(), 0);
+  await journal.save('profile', 'profile:bob', 'bob-1');
+  assert.deepEqual(commits, ['bob-1']);
+  release();
+  await Promise.all([first, second]);
+  assert.deepEqual(commits, ['bob-1', 'alice-1', 'alice-2']);
+  assert.equal(await journal.replay(), 0);
+});
+
 test('retains captured posts on DB failure and recovers them after a process restart', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'instagram-journal-'));
   t.after(() => rm(directory, { recursive: true, force: true }));

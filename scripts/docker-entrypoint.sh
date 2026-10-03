@@ -36,7 +36,7 @@ for attempt in {1..50}; do
   sleep 0.1
 done
 [ -S /tmp/.X11-unix/X99 ] || exit 1
-node dist/main.js &
+node --require ./dist/tracing.js dist/main.js &
 node_pid=$!
 set +e
 wait "$node_pid"

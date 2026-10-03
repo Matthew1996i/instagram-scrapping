@@ -16,6 +16,8 @@ async function fixture(t: TestContext, initialCookie = false) {
   let now = Date.now();
   let loginCount = 0;
   let launches = 0;
+  let pageCount = 0;
+  let navigationCount = 0;
   let loginsRunning = 0;
   let maxConcurrentLogins = 0;
   let rejectLogin: AuthFailure | null = null;
@@ -29,15 +31,21 @@ async function fixture(t: TestContext, initialCookie = false) {
     storageState: async () => ({ cookies: cookie ? [{ name: 'sessionid', value: 'private-session' }] : [], origins: [] }),
     setDefaultTimeout: () => undefined,
     newPage: async () => {
+      pageCount++;
+      let closed = false;
       const page = {
         login: false,
         goto: async () => {
+          navigationCount++;
           page.login = redirect;
           redirect = false;
           return { status: () => 200, ok: () => true };
         },
         waitForLoadState: async () => undefined,
-        close: async () => undefined,
+        isClosed: () => closed,
+        removeAllListeners: () => undefined,
+        on: () => undefined,
+        close: async () => { closed = true; },
       };
       return page as unknown as Page;
     },
@@ -70,7 +78,7 @@ async function fixture(t: TestContext, initialCookie = false) {
   t.after(() => session.close());
   return {
     session, runtime, options, contexts,
-    count: () => ({ loginCount, launches, maxConcurrentLogins, solved }),
+    count: () => ({ loginCount, launches, pageCount, navigationCount, maxConcurrentLogins, solved }),
     expire: () => { cookie = false; },
     redirect: () => { redirect = true; },
     challenge: (value: typeof challenge) => { challenge = value; },
@@ -80,6 +88,40 @@ async function fixture(t: TestContext, initialCookie = false) {
 }
 
 const read = (session: InstagramSession) => session.run('https://www.instagram.com/', async () => 'collected');
+
+test('profile discovery resumes on its retained page and closes it when complete', async t => {
+  const f = await fixture(t, true);
+  const url = 'https://www.instagram.com/example/';
+  const extract = async () => ({ discoveryComplete: false });
+  const retain = (result: { discoveryComplete: boolean }) => !result.discoveryComplete;
+  await f.session.run(url, extract, undefined, retain);
+  await f.session.run(url, extract, undefined, retain);
+  assert.equal(f.count().pageCount, 1);
+  assert.equal(f.count().navigationCount, 1);
+  await f.session.run(url, async () => ({ discoveryComplete: true }), undefined, retain);
+  await f.session.run(url, extract, undefined, retain);
+  assert.equal(f.count().pageCount, 2);
+  assert.equal(f.count().navigationCount, 2);
+});
+
+test('first rate limit pauses the profile scan without closing its browser page', async t => {
+  const f = await fixture(t, true);
+  const url = 'https://www.instagram.com/example/';
+  const retain = (result: { discoveryComplete: boolean }) => !result.discoveryComplete;
+  await assert.rejects(f.session.run(url, async () => {
+    throw new AuthFailure('instagram_rate_limited');
+  }, undefined, retain), reason('instagram_rate_limited'));
+  assert.equal(f.count().pageCount, 1);
+  assert.equal(f.count().launches, 1);
+  await assert.rejects(f.session.run(url, async () => ({ discoveryComplete: false }), undefined, retain),
+    reason('instagram_rate_limited'));
+  assert.equal(f.count().pageCount, 1);
+  f.advance(15 * 60_000 + 1);
+  await f.session.run(url, async () => ({ discoveryComplete: false }), undefined, retain);
+  assert.equal(f.count().pageCount, 1);
+  assert.equal(f.count().navigationCount, 1);
+  assert.equal(f.count().launches, 1);
+});
 function reason(expected: string) {
   return (error: unknown) => error instanceof HttpException && (error.getResponse() as { reason: string }).reason === expected;
 }
@@ -211,9 +253,43 @@ test('rate limit respects Retry-After across restart and cannot be cleared by re
   await assert.rejects(f.session.reload(), reason('instagram_rate_limited'));
   const restarted = new InstagramSession(f.options, f.runtime);
   t.after(() => restarted.close());
+  const before = f.count();
+  const restored = await restarted.readStatus();
+  assert.equal(restored.state, 'cooldown');
+  assert.equal(restored.nextRetryAt, f.session.status().nextRetryAt);
+  assert.deepEqual(f.count(), before, 'restoring the pause must not open a browser or contact Instagram');
   await assert.rejects(read(restarted), reason('instagram_rate_limited'));
   assert.equal(f.count().loginCount, 0);
   f.advance(7_200_001);
   await read(restarted);
   assert.equal(restarted.status().state, 'authenticated');
+});
+
+test('request failures retry briefly without consuming the rate-limit escalation', async t => {
+  const f = await fixture(t, true);
+  for (const delay of [f.options.retryMs, f.options.retryMs * 2, f.options.retryMs * 4, f.options.retryMs * 8]) {
+    await assert.rejects(f.session.run('https://www.instagram.com/', async () => {
+      throw new Error('temporary navigation failure');
+    }), reason('instagram_request_failed'));
+    assert.equal(f.session.status().state, 'cooldown');
+    assert.equal(Date.parse(f.session.status().nextRetryAt!) - f.runtime.now(), Math.min(delay, 300_000));
+    f.advance(Math.min(delay, 300_000) + 1);
+  }
+  await assert.rejects(f.session.run('https://www.instagram.com/', async () => {
+    throw new AuthFailure('instagram_rate_limited');
+  }), reason('instagram_rate_limited'));
+  assert.equal(Date.parse(f.session.status().nextRetryAt!) - f.runtime.now(), 15 * 60_000);
+});
+
+test('an old generic blocked state migrates to a retryable cooldown', async t => {
+  const f = await fixture(t, true);
+  await writeFile(`${f.options.sessionFile}.status.json`, JSON.stringify({ failures: 3,
+    reason: 'instagram_request_failed', blocked: true, nextRetryAt: null,
+    rateLimitFailures: 0, challenge: null }));
+  await assert.rejects(read(f.session), reason('instagram_request_failed'));
+  assert.equal(f.session.status().state, 'cooldown');
+  assert.equal(Date.parse(f.session.status().nextRetryAt!) - f.runtime.now(), f.options.retryMs);
+  f.advance(f.options.retryMs + 1);
+  await read(f.session);
+  assert.equal(f.session.status().state, 'authenticated');
 });

@@ -3,9 +3,20 @@ export interface Profile {
   url: string;
   title: string | null;
   description: string | null;
+  biography?: string | null;
+  fullName?: string | null;
+  externalUrl?: string | null;
+  category?: string | null;
+  isVerified?: boolean | null;
+  isPrivate?: boolean | null;
   imageUrl: string | null;
-  links: Array<{ shortcode: string; type: 'post' | 'reel'; url: string }>;
+  links: Array<{ shortcode: string; type: 'post' | 'reel'; url: string;
+    preview?: { imageUrl: string | null; caption: string | null; publishedAt: string | null;
+      metrics: Metrics | null } }>;
   fetchedAt: string;
+  discoveryComplete?: boolean;
+  discoveredCount?: number;
+  counts?: { followers: number | null; following: number | null; posts: number | null };
 }
 
 export interface Media {
@@ -93,6 +104,8 @@ export interface CollectionCoverage {
   status: 'complete' | 'partial' | 'unavailable';
   collected: number;
   nextCursor: string | null;
+  cursorName?: 'min_id' | 'max_id';
+  threads?: Record<string, { complete: boolean; nextCursor: string | null; cursorName: 'min_id' | 'max_id' }>;
   reason: string | null;
 }
 
@@ -102,6 +115,7 @@ export interface CommentsResult {
   coverage: CollectionCoverage;
   repliesCoverage: CollectionCoverage;
   partial: boolean;
+  finalSnapshot?: boolean;
 }
 
 export interface LikesResult {

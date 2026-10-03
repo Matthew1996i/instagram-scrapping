@@ -1,0 +1,26 @@
+const { spawn } = require('node:child_process');
+const { readFileSync } = require('node:fs');
+const { resolve } = require('node:path');
+const { parse } = require('dotenv');
+
+const root = resolve(__dirname, '..');
+const mode = process.argv[2];
+if (mode !== 'api' && mode !== 'web') throw new Error('Usage: node scripts/dev-local.cjs api|web');
+const config = parse(readFileSync(resolve(root, '.env')));
+const env = { ...process.env, ...config };
+if (mode === 'api') {
+  if (!config.MONGO_PASSWORD) throw new Error('Set MONGO_PASSWORD in .env');
+  env.MONGODB_URI = `mongodb://instagram:${encodeURIComponent(config.MONGO_PASSWORD)}@127.0.0.1:27017/instagram?authSource=admin`;
+  env.MONGODB_DATABASE = 'instagram';
+  env.REDIS_HOST = '127.0.0.1';
+  env.REDIS_PORT = '6379';
+  env.PORT = process.env.INSTAGRAM_LOCAL_API_PORT || '3004';
+  env.CAPTCHA_AUDIO_URL = 'http://127.0.0.1:8080';
+} else {
+  env.INSTAGRAM_API_URL = `http://127.0.0.1:${process.env.INSTAGRAM_LOCAL_API_PORT || '3004'}`;
+}
+const child = spawn('npm',
+  mode === 'api' ? ['run', 'dev'] : ['run', 'dev:turbopack'], { cwd: mode === 'api' ? root : resolve(root, 'web'),
+  env, stdio: 'inherit' });
+for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => child.kill(signal));
+child.on('exit', code => { process.exitCode = code ?? 1; });

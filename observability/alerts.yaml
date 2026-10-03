@@ -1,0 +1,31 @@
+groups:
+  - name: instagram-operations
+    rules:
+      - alert: InstagramServiceUnavailable
+        expr: probe_success{job=~"services|tcp-services"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Serviço indisponível: {{ $labels.instance }}"
+      - alert: InstagramMetricsUnavailable
+        expr: up{job=~"instagram-api|mongodb"} == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Métricas indisponíveis: {{ $labels.job }}"
+      - alert: InstagramCaptureStalled
+        expr: instagram_jobs{state="queued"} > 0 and time() - instagram_last_capture_timestamp_seconds > 3600
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Há trabalhos na fila e nenhuma captura há mais de 1 hora"
+      - alert: InstagramJobsFailed
+        expr: instagram_jobs{state="failed"} > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Há trabalhos de coleta com falha"
