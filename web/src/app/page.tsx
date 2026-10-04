@@ -1,15 +1,13 @@
 import { AddProfileForm } from '@/components/profiles/add-profile-form';
 import { ProfileCard } from '@/components/profiles/profile-card';
-import { PendingProfilesRefresh } from '@/components/profiles/pending-profiles-refresh';
 import { Card } from '@/components/ui/card';
 import { listProfiles } from '@/services/profiles/profiles.service';
-import { hasInitialProfile } from '@/services/profiles/profile-readiness';
 
 export const dynamic = 'force-dynamic';
 
 export default async function Home() {
   const profiles = await listProfiles();
-  return <div className="mx-auto max-w-[1160px] px-5 pb-20 pt-12 md:px-8"><PendingProfilesRefresh pending={profiles.some(profile => !hasInitialProfile(profile))} />
+  return <div className="mx-auto max-w-[1160px] px-5 pb-20 pt-12 md:px-8">
     <header className="mb-9 flex flex-wrap items-end justify-between gap-5 border-b border-[#303544] pb-7">
       <div>
         <div className="mb-3 text-[11px] font-semibold tracking-[.16em] text-[#a892ff]">PAINEL DE PERFIS</div>
