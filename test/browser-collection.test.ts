@@ -1,0 +1,105 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { BrowserProfileCapture, browserProfileUser, exactDisplayedCount } from '../src/browser-profile';
+import { InstagramService } from '../src/instagram.service';
+
+const user = { username: 'example', follower_count: 334012, following_count: 138,
+  media_count: 1379, full_name: 'Example', biography: 'Profile' };
+const pageFor = (payload: unknown) => ({
+  on: () => undefined, waitForTimeout: async () => undefined, evaluate: async () => [payload],
+});
+
+test('browser profile finds exact counts in nested hydration and ignores the logged-in user', async () => {
+  const payload = { viewer: { username: 'login', follower_count: 99999 }, require: [null, [
+    { owner: { username: 'example' } }, { data: { user } }, { username: 'example' },
+  ]] };
+  assert.equal(browserProfileUser(payload, 'example')?.follower_count, 334012);
+  const capture = new BrowserProfileCapture('example');
+  capture.ingest(payload);
+  capture.ingest({ user: { username: 'example', follower_count: null } });
+  const result = await capture.read(pageFor({}) as any);
+  assert.equal(result.counts.followers, 334012);
+  assert.equal(result.counts.following, 138);
+});
+
+test('rounded labels are never recorded as exact follower counts', () => {
+  for (const label of ['334 mil', '334K', '1.2M', '-1', '', '3.14']) assert.equal(exactDisplayedCount(label), null);
+  for (const label of ['334.012', '334,012', '334012', '334 012']) assert.equal(exactDisplayedCount(label), 334012);
+  assert.equal(exactDisplayedCount('0'), 0);
+});
+
+test('missing counts fail rather than persisting zeros or another account data', async () => {
+  const capture = new BrowserProfileCapture('example');
+  let evaluations = 0;
+  const page = { url: () => 'https://www.instagram.com/example/', evaluate: async () => ++evaluations > 1
+    ? ['334 mil', '138', '12'] : [{ user: { username: 'someone_else', follower_count: 1, following_count: 2 } }] };
+  await assert.rejects(capture.read(page as any), /browser_profile_counts_not_exposed/);
+});
+
+test('metrics use the profile browser page with metrics priority and persist after session validation', async () => {
+  const saved: any[] = [];
+  const service = new InstagramService({ saveProfileMetric: async (metric: unknown) => saved.push(metric) } as any);
+  (service as any).withPage = async (url: string, extract: any, observe: any, _retain: unknown, priority: string) => {
+    assert.equal(url, 'https://www.instagram.com/example/');
+    assert.equal(priority, 'metrics');
+    const page = pageFor({ data: { user } });
+    observe(page);
+    const result = await extract(page);
+    assert.equal(saved.length, 0, 'no metric before final authentication/rate-limit validation');
+    return result;
+  };
+  const metric = await service.metrics('example');
+  assert.equal(metric.followers, 334012);
+  assert.equal(saved.length, 1);
+  (service as any).withPage = async (_url: string, extract: any) => {
+    await extract(pageFor({ data: { user } }));
+    throw new Error('late browser 429');
+  };
+  await assert.rejects(service.metrics('example'));
+  assert.equal(saved.length, 1);
+});
+
+test('media comes from the requested browser page and embedded data', async () => {
+  const saved: any[] = [];
+  const service = new InstagramService({ saveMedia: async (media: unknown) => saved.push(media) } as any);
+  (service as any).withPage = async (url: string, extract: any) => {
+    assert.equal(url, 'https://www.instagram.com/p/Example1/');
+    return extract(pageFor({ items: [{ code: 'Example1', pk: '123', caption: { text: 'Caption' }, media_type: 1,
+      image_versions2: { candidates: [{ url: 'https://example.invalid/image.jpg' }] } }] }));
+  };
+  const result = await service.media('Example1', 'post');
+  assert.equal(result.caption, 'Caption');
+  assert.equal(saved.length, 1);
+});
+
+test('profile scroll traverses known cards until the bottom without loading and the reported count is observed', async () => {
+  const saved: any[] = []; let checkpoint: any = null; let scrolls = 0;
+  const known = { shortcode: 'Known', type: 'post', url: 'https://www.instagram.com/p/Known/' };
+  const service = new InstagramService({
+    discoveredLinks: async () => [known], saveProfile: async (p: unknown) => saved.push(p),
+    captureLinks: async () => undefined,
+    collection: () => ({ findOne: async () => checkpoint,
+      updateOne: async (_q: unknown, update: any) => { checkpoint = update.$set; } }),
+  } as any);
+  const page = { on: () => undefined, url: () => 'https://www.instagram.com/example/',
+    waitForTimeout: async () => undefined, mouse: { wheel: async () => { scrolls++; } },
+    locator: () => ({ getByRole: () => ({ first: () => ({ count: async () => 0 }) }) }),
+    getByRole: () => ({ first: () => ({ isVisible: async () => false }) }),
+    evaluate: async (fn: any, args: any) => {
+      if (typeof args === 'string') return {};
+      if (String(fn).includes('script[type=')) return [{ user: { ...user, media_count: 2 } }];
+      return { links: scrolls < 6 ? [known] : [known, { ...known, shortcode: 'New' }],
+        bottom: scrolls >= 6, loading: scrolls === 6, scrollY: scrolls * 850 };
+    },
+  };
+  (service as any).withPage = async (_url: string, extract: any, _observe: any, retain: any) => {
+    const result = await extract(page); assert.equal(retain(result), false); return result;
+  };
+  const result = await service.profile('example', '50');
+  assert.equal(scrolls, 7);
+  assert.equal(result.discoveryComplete, true);
+  assert.equal(result.discoveredCount, 2);
+  assert.equal(checkpoint.complete, true);
+  assert.deepEqual(checkpoint.seenShortcodes, ['Known', 'New']);
+  assert.ok(saved.some(p => !p.discoveryComplete));
+});

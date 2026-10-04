@@ -7,8 +7,8 @@ export type PublishedSnapshot = {
   publishedAt: string;
 };
 
-export function publicationVisible(post: { collectionFinalizedAt?: string; publishedSnapshot?: PublishedSnapshot | null }): boolean {
-  return Boolean(post.publishedSnapshot || post.collectionFinalizedAt);
+export function publicationVisible(post: { collectionFinalizedAt?: string; publishedSnapshot?: PublishedSnapshot | null; mappingCheckpoint?: { status?: string } | null }): boolean {
+  return Boolean(post.mappingCheckpoint?.status === 'complete' || post.publishedSnapshot || post.collectionFinalizedAt);
 }
 
 export type PublicationState = {

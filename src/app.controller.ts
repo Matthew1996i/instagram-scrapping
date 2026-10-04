@@ -80,9 +80,9 @@ export class AppController {
   clearJevSettings(@Headers('x-api-key') key?: string) { this.authorize(key); return this.jev.clearKey(); }
 
   @Post('session/reload')
-  reloadSession(@Headers('x-api-key') key?: string) {
+  reloadSession(@Headers('x-api-key') key?: string, @Body() body?: { login?: number }) {
     this.authorize(key);
-    return this.instagram.reloadSession();
+    return this.instagram.reloadSession(body?.login ?? 1);
   }
 
   @Get('profiles/:username')

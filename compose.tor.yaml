@@ -1,0 +1,17 @@
+# Optional, local-only Tor client. It does not operate an exit relay.
+services:
+  tor-gateway:
+    build: ./tor-gateway
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:9080:9080"
+      - "127.0.0.1:9081:9081"
+    volumes:
+      - ./data/tor:/state
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9081/health', timeout=5)"]
+      interval: 15s
+      timeout: 6s
+      retries: 20
+      start_period: 30s

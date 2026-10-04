@@ -36,7 +36,8 @@ function fixture(payloads: Record<string, unknown>[]) {
   } as unknown as Page;
   const collect = (limit = 100, resume = false): Promise<CommentsResult> =>
     (service as any).collectComments(page, 'test-app', 'Example1', limit, resume);
-  return { collect, paths, saved: () => saved };
+  return { collect, paths, saved: () => saved, refresh: () => { if (saved) {
+    saved.coverage.status = 'partial'; saved.coverage.nextCursor = null; } } };
 }
 
 test('exhausted comments and replies complete with fewer results than reported', async () => {
@@ -106,4 +107,26 @@ test('a remaining root cursor is followed when only one pagination flag is false
   assert.equal((await run.collect()).partial, false);
   assert.equal(run.paths.length, 2);
   assert.match(run.paths[1], /min_id=more/);
+});
+
+test('known comments on consecutive pages do not stop discovery while the cursor advances', async () => {
+  const run = fixture([...Array.from({ length: 6 }, (_, i) => ({ comments: [parent()],
+    has_more_comments: true, next_min_id: `cursor-${i}` })), rootEnd([parent(), { pk: '200', text: 'New', child_comment_count: 0 }])]);
+  const result = await run.collect();
+  assert.equal(run.paths.length, 7);
+  assert.equal(result.coverage.status, 'complete');
+  assert.equal(result.coverage.nextCursor, null);
+  assert.equal(result.comments.length, 2);
+});
+
+
+test('a changed reply counter reopens only that thread after a metric divergence', async () => {
+  const run = fixture([rootEnd([parent(1)]), replyEnd([reply('101')]),
+    rootEnd([parent(2)]), replyEnd([reply('101'), reply('102')])]);
+  assert.equal((await run.collect()).partial, false);
+  run.refresh();
+  const result = await run.collect(100, true);
+  assert.equal(result.partial, false);
+  assert.equal(result.comments.length, 3);
+  assert.equal(run.paths.length, 4);
 });

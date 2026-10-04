@@ -9,9 +9,12 @@ localmente; MongoDB, Redis e CAPTCHA de áudio ficam no Docker.
 Cadastre um perfil com o `@` exato e fonte Instagram. O cadastro
 fica em `registered_profiles`, separado das capturas em `profiles` e `posts`.
 O cadastro captura e mostra primeiro a foto, os dados públicos e a biografia do perfil.
-Perfis, descoberta, métricas, publicações, comentários, respostas e curtidas são lidos
-por HTTP, usando a sessão persistida; o navegador é usado para login/renovação de sessão.
-A descoberta salva o cursor em `profile_discovery_progress` e retoma da página seguinte.
+Perfis, descoberta, métricas e publicações são lidos no navegador Patchright autenticado,
+usando os dados carregados pela página e os contadores exatos expostos no DOM.
+Comentários, respostas e curtidas usam a sessão da página para sua paginação.
+Nenhuma tarefa automática consulta o Instagram pelo cliente HTTP externo.
+A descoberta preserva os links encontrados e percorre o perfil com rolagem; só marca
+completude quando o total exato de publicações coincide com os links conhecidos.
 Os contadores de seguidores e seguidos dos perfis ativos são medidos a cada 3600 segundos
 por uma fila própria. A descoberta começa pelo topo do perfil e prossegue em rodadas.
 Em outra execução, a fila processa uma publicação por vez, da mais recente para a mais antiga,
@@ -24,14 +27,12 @@ Limites de lote, falhas e paginações interrompidas mantêm a publicação pend
 os cursores das respostas são persistidos para continuar da próxima página.
 As filas e as gravações de perfis diferentes avançam em paralelo. Gravações da mesma
 publicação são ordenadas para preservar comentários e fontes compartilhadas.
-Respostas de limitação do Instagram causam pausas progressivas de 15, 45, 60 e 180 minutos, respeitando também
-um `Retry-After` maior. A API controla o alcance da descoberta
-(`PROFILE_DISCOVERY_LIMIT`, padrão 2000) e o intervalo HTTP por conta
-(`HTTP_REQUEST_DELAY_MS`, padrão 1000 ms). Não há pausa fixa entre trabalhos; as
-requisições continuam serializadas por conta e respeitam o cooldown persistido.
-`REQUEST_DELAY_MS` controla apenas as operações que ainda usam navegação (login,
-pesquisa e relações sociais). Os logs `instagram_http_request` separam `waitMs` e
-`durationMs`, sem incluir cookies, cabeçalhos ou cursores. O painel não expõe esses limites.
+Respostas de limitação pausam o login no Redis, respeitando `Retry-After` e a espera
+crescente descrita abaixo. `PROFILE_DISCOVERY_LIMIT` (padrão 2000) limita a descoberta.
+`REQUEST_DELAY_MS` controla o intervalo entre ações explícitas do navegador;
+`HTTP_REQUEST_DELAY_MS` controla também o intervalo global entre tarefas do login
+(padrão 10000 ms). Páginas podem carregar vários recursos internos por navegação.
+O painel não expõe esses limites ou estados de autenticação.
 A captura do perfil grava um ponto em
 `profile_metric_history` com data, seguidores e seguidos; valores não expostos pelo Instagram
 permanecem nulos. A descoberta de posts prepara trabalhos de coleta detalhada de posts/reels,
@@ -112,3 +113,157 @@ No MongoDB Compass, em `instagram > posts`, use **Filter** `{"sourceKeys":"profi
 Os ícones da interface (coração, comentário e compartilhar) são do [Flaticon](https://www.flaticon.com/br/icones-gratis/instagram): [coração](https://www.flaticon.com/br/icone-gratis/coracao_327592), [comentário](https://www.flaticon.com/br/icone-gratis/comentario_1230203) e [compartilhar](https://www.flaticon.com/free-icon/paper-plane_17738825).
 
 `docker compose ps` mostra a saúde dos serviços e `docker compose logs --tail=100 instagram-api` mostra as capturas e o estado dos trabalhos. O Grafana local fica em `http://127.0.0.1:3001`. Veja [observabilidade](docs/observability.md) para painéis, sondas e alertas. Backups devem incluir o volume `mongo_data` e `data/capture-spool/`. O arquivo `instagram-postgres-final.dump` é apenas uma contingência histórica da migração; o PostgreSQL não faz parte do Compose atual e não recebe novas gravações.
+
+### Limite compartilhado do login
+
+Cada login configurado tem sua própria sessão e limites compartilhados entre os perfis monitorados. As
+operações de navegador usam um controle persistente no Redis, independente
+das filas por perfil. `HTTP_REQUEST_DELAY_MS` agora tem padrão de **10000 ms**
+para o login inteiro. Métricas aguardando execução têm prioridade entre requisições;
+a descoberta preserva links já encontrados e os comentários continuam dos checkpoints gravados.
+`LOGIN_REQUESTS_PER_HOUR` limita a 120 operações por hora por padrão, reservando
+as seis últimas para métricas e renovação da sessão de métricas.
+
+Um 429 pausa todo o login. `RATE_LIMIT_COOLDOWN_SECONDS` define a pausa inicial
+(padrão **10800**, três horas), dobrada nas reincidências até 24 horas. Um
+`Retry-After` maior sempre prevalece. A pausa aumenta também o intervalo entre
+requisições; dez respostas bem-sucedidas reduzem esse intervalo gradualmente.
+Após a pausa, somente uma consulta de métricas por vez pode testar a recuperação.
+Falhas de rede não confirmam recuperação. Redis indisponível impede novas coletas.
+Reinício e recarga de sessão não removem a pausa. Na primeira inicialização, os
+prazos existentes nos arquivos de sessão são preservados.
+
+`GET /session` inclui `sharedLogin` com estado, prazo e intervalo efetivo.
+Estados de login, atraso e próxima tentativa são registrados nos logs, sem avisos operacionais no painel. O intervalo limita
+requisições explícitas; uma página de navegador pode gerar subrequisições próprias.
+Instâncias que usam o mesmo login devem usar o mesmo Redis e a mesma identificação
+configurada (`EMAIL`, ou ID do usuário salvo nos cookies quando não há credenciais).
+Não execute outro coletor com esse login usando um Redis independente.
+
+Testes do controle de requisições com Redis local (chaves temporárias isoladas):
+
+```sh
+TEST_REDIS_HOST=127.0.0.1 NODE_ENV=test node --import tsx --test test/login-request-gate.test.ts
+```
+
+### Rotação de logins
+
+`EMAIL` e `SENHA` aceitam listas separadas por vírgula, pareadas na mesma ordem:
+
+```dotenv
+EMAIL=primeiro_login,segundo_login
+SENHA=primeira_senha,segunda_senha
+```
+
+As listas devem ter o mesmo tamanho, sem entradas vazias ou logins duplicados.
+Esse formato não aceita vírgulas dentro da senha. Reinicie `npm run dev:local`
+após alterar o `.env`: o processo lê as credenciais apenas ao iniciar.
+
+A distribuição é round-robin por tarefa entre logins disponíveis. Uma tarefa mantém
+o login escolhido até terminar, inclusive durante paginação; uma falha não provoca
+troca de conta no meio da requisição. Logins em pausa ou com autenticação bloqueada
+ficam fora da seleção. Depois do prazo, a conta em recuperação recebe somente uma
+consulta de métricas para validar a retomada. Os cookies e perfis de navegador
+ficam separados. A primeira conta preserva os arquivos existentes; contas adicionais
+usam arquivos próprios, sem copiar cookies da primeira. `GET /session` informa o
+estado de cada login por índice, sem expor as credenciais.
+
+Tarefas adiadas por rate limit podem ser redistribuídas quando outro login está
+disponível; a pausa da conta original continua válida. Não reinicie o processo para
+tentar remover pausas: os prazos continuam no Redis. A rotação não garante ausência
+de restrições do Instagram, inclusive restrições compartilhadas por IP.
+
+Se um login exigir confirmação no navegador, autentique somente essa conta:
+
+```sh
+LOGIN_INDEX=2 npm run login
+```
+
+Depois recarregue a sessão via `POST /session/reload` com `{"login":2}` e o
+cabeçalho `x-api-key`. A recarga afeta apenas a conta escolhida e não remove
+limitações persistidas no Redis.
+
+### Diagnóstico de coleta pelo navegador
+
+```sh
+LOGIN_INDEX=2 npm run test:browser-login -- ipr__campinas
+```
+
+O diagnóstico abre uma única página com os cookies existentes, sem enviar senha ou
+repetir a navegação após erro. Só grava métricas quando encontra contadores exatos,
+sem 429, redirecionamento para login ou desafio. Uma métrica recém-gravada pode
+confirmar a recuperação desse login; a confirmação é recusada se houver outra
+operação ativa ou restrição mais recente. Números abreviados como `334 mil` não
+são convertidos em métricas estimadas.
+
+### Tor opcional para diagnóstico
+
+O transporte padrão é navegador direto. O serviço experimental é iniciado separadamente:
+
+```sh
+docker compose -f compose.tor.yaml up -d --build
+TOR_LOGIN_INDEX=2 npm run dev:local
+```
+
+`TOR_LOGIN_INDEX` seleciona um único login. O navegador e o cliente HTTP de diagnóstico
+usam `TOR_PROXY_URL` (padrão `http://127.0.0.1:9080`). O controle autenticado usa
+`TOR_CONTROL_URL` (`http://127.0.0.1:9081`) e o segredo local em `TOR_TOKEN_FILE`
+(`./data/tor/gateway.token`, ignorado pelo Git). As portas Docker são publicadas apenas
+em localhost. O gateway é cliente Tor, não um relay de saída.
+
+Um novo 429 persiste a pausa, encerra as conexões antigas e solicita `NEWNYM` uma vez.
+O controlador compara o IP observado em `check.torproject.org` antes/depois. IP igual,
+falha ou limite do controlador não contam como rotação bem-sucedida. Conexões a destinos
+diferentes podem usar circuitos diferentes; essa verificação não prova qual IP o Instagram viu.
+A pausa da conta não é removida pela troca. Logs ficam na API e no serviço Tor.
+
+`LOGIN_INDEX=2 TOR_LOGIN_INDEX=2 npm run test:tor-login -- ipr.blefaroplastia`
+é um diagnóstico HTTP explícito, não o transporte das tarefas automáticas.
+Testes do controlador: `python3 -m unittest discover -s tor-gateway -p 'test_*.py'`.
+
+### Checkpoints do navegador e preservação de dados
+
+Cada captura confirmada mantém `browser_checkpoints` no MongoDB com o conteúdo extraído,
+hash, origem e horários. O checkpoint avança somente depois da gravação dos dados;
+uma falha conserva o journal para retomada. Conteúdo idêntico não repete a projeção.
+Comentários iguais são comparados por ID e conteúdo, inclusive entre páginas diferentes.
+Os checkpoints contêm os dados extraídos, não cookies nem o HTML completo da sessão.
+
+A descoberta de publicações rola a página real no Chromium e persiste os IDs observados
+em `profile_discovery_progress` após cada leitura. Itens conhecidos não encerram a descoberta.
+O fim exige chegar ao rodapé, não haver loading e ter observado o total de publicações informado.
+A aba é mantida entre tarefas incompletas; após reiniciar o processo, a navegação é reconstruída,
+mas os checkpoints evitam regravar conteúdo idêntico. Comentários preservam seus cursores
+para retomar a paginação mesmo passando por páginas conhecidas.
+
+Campos textuais vazios e URLs inválidas não apagam os dados anteriores do perfil.
+A foto candidata precisa estar carregada no navegador. O painel entrega as fotos por
+uma rota interna restrita aos CDNs do Instagram, evitando o bloqueio de imagens externas.
+
+Para acompanhar a rolagem real em uma janela visível, com os coletores automáticos pausados:
+`LOGIN_INDEX=2 npx tsx scripts/demo-browser-discovery.ts ipr__campinas`.
+A demonstração salva um checkpoint de links e screenshots em `data/browser-demo` e deixa
+a janela aberta para inspeção. Ela não substitui a coleta agendada nem marca o perfil como completo.
+
+`LOGIN_INDEX=2 npx tsx scripts/demo-browser-cycle.ts ipr__campinas` percorre somente
+as publicações pendentes presentes no checkpoint da demonstração. Postagens com mídia,
+comentários e respostas completos no banco são puladas antes de abrir o navegador.
+
+### Schema de mapeamento e divergências
+
+- `posts.mappingCheckpoint`: versão completa persistida, hash do conteúdo, métricas,
+  número real de comentários salvos, confirmação do fim de comentários/respostas e
+  contadores indisponíveis. Só é criado após conferir os registros reais do banco.
+- `profile_mapping_checkpoints`: total esperado, descoberto, completo e pendente por perfil.
+  Descobrir o link de uma postagem não a transforma em postagem completamente mapeada.
+- `post_mapping_divergences`: comparação por campo (`stored`, `observed`, `missing/changed`),
+  horário de observação, métricas indisponíveis e estado `pending`, `pending_comments`,
+  `unchanged` ou `resolved`. `null` não apaga um contador conhecido.
+
+Uma alteração no contador de comentários reabre a paginação mantendo os comentários já
+salvos. Alterações apenas de métricas não exigem reenumerar comentários completos.
+A última versão completa continua visível durante a atualização. Os schemas Mongoose
+ficam em `src/mapping-schema.ts` e a comparação em `src/post-mapping.ts`.
+
+Para reconciliar capturas antigas já completas, sem nova requisição ao Instagram,
+execute `npx tsx scripts/reconcile-mapping-checkpoints.ts` com o `MONGODB_URI` do ambiente.

@@ -69,6 +69,10 @@ export class MongoMonitoringService implements OnApplicationBootstrap, OnModuleD
       const latestMetric = await this.database.models.metrics.findOne(dedicatedMetricFilter(username))
         .sort({ capturedAt: -1 }).lean();
       const due = metricCollectionDue(latestMetric?.capturedAt);
+      const ageMs = latestMetric?.capturedAt ? Date.now() - Date.parse(latestMetric.capturedAt) : null;
+      if (ageMs === null || ageMs > 2 * 3600_000)
+        this.log.warn({ event: 'profile_metrics_stale', username, lastCapturedAt: latestMetric?.capturedAt ?? null,
+          ageSeconds: ageMs === null ? null : Math.floor(ageMs / 1000) }, 'profile_metrics_stale');
       if (due)
         await this.queue.enqueue('metrics', username);
       const snapshot = await this.database.collection<{ _id: string; discoveryComplete?: boolean }>('profiles').findOne({ _id: username },
@@ -195,7 +199,7 @@ export class MongoMonitoringService implements OnApplicationBootstrap, OnModuleD
       isDeleted: post.isDeleted === true, deletedAt: post.deletedAt ?? null,
       preview: post.preview ?? null,
       collectedCommentCount: collectedComments.get(post.shortcode) ?? 0,
-      readyForDisplay: publicationVisible(post),
+      readyForDisplay: publicationVisible(post), mappingCheckpoint: post.mappingCheckpoint ?? null,
       metricsHistory: post.metricsHistory ?? [],
     })), analysis };
   }

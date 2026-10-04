@@ -26,10 +26,14 @@ test('first registration stays locked until initial profile information is avail
 });
 
 test('partial refresh retains initial fields, while explicit false and zero still update them', () => {
-  const partial: Profile = { ...complete, fullName: undefined, imageUrl: null,
+  const partial: Profile = { ...complete, fullName: undefined, imageUrl: null, description: null,
+    biography: null, externalUrl: null,
     isPrivate: undefined, isVerified: null, counts: { followers: null, following: null, posts: 11 },
     fetchedAt: '2026-10-03T01:00:00Z' };
-  const saved = preserveProfileDiscovery(partial, complete);
+  const saved = preserveProfileDiscovery(partial, { ...complete, biography: 'Saved bio', externalUrl: 'https://example.com' });
+  assert.equal(saved.description, complete.description);
+  assert.equal(saved.biography, 'Saved bio');
+  assert.equal(saved.externalUrl, 'https://example.com');
   assert.equal(saved.fullName, 'Alice');
   assert.equal(saved.imageUrl, complete.imageUrl);
   assert.deepEqual(saved.counts, { followers: 100, following: 8, posts: 11 });
@@ -55,4 +59,20 @@ test('cards recover already stored initial fields when a newer snapshot omits th
   assert.equal(profile.snapshot?.fullName, 'Alice');
   assert.deepEqual(profile.snapshot?.counts, { followers: 100, following: 8, posts: 11 });
   assert.equal(hasInitialProfile(profile), true);
+});
+
+test('empty or invalid profile fields preserve prior values and valid changes replace them', () => {
+  const previous = { ...complete, biography: 'Original', externalUrl: 'https://example.com', category: 'Health' };
+  const broken = preserveProfileDiscovery({ ...complete, biography: '  ', description: '',
+    externalUrl: 'javascript:alert(1)', imageUrl: 'broken', fullName: '', category: null }, previous);
+  assert.equal(broken.biography, 'Original');
+  assert.equal(broken.description, complete.description);
+  assert.equal(broken.externalUrl, previous.externalUrl);
+  assert.equal(broken.imageUrl, complete.imageUrl);
+  assert.equal(broken.fullName, complete.fullName);
+  const changed = preserveProfileDiscovery({ ...complete, biography: 'Updated',
+    externalUrl: 'https://example.org', fullName: 'New name' }, previous);
+  assert.equal(changed.biography, 'Updated');
+  assert.equal(changed.fullName, 'New name');
+  assert.equal(changed.externalUrl, 'https://example.org');
 });

@@ -20,7 +20,7 @@ if (mode === 'api') {
   env.INSTAGRAM_API_URL = `http://127.0.0.1:${process.env.INSTAGRAM_LOCAL_API_PORT || '3004'}`;
 }
 const child = spawn('npm',
-  mode === 'api' ? ['run', 'dev'] : ['run', 'dev:turbopack'], { cwd: mode === 'api' ? root : resolve(root, 'web'),
+  mode === 'api' ? ['run', 'dev'] : ['run', 'dev'], { cwd: mode === 'api' ? root : resolve(root, 'web'),
   env, stdio: 'inherit' });
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => child.kill(signal));
 child.on('exit', code => { process.exitCode = code ?? 1; });

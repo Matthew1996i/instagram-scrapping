@@ -1,3 +1,4 @@
+import { mappingCheckpointSchema, mappingDivergenceSchema } from './mapping-schema';
 import { Schema, type Connection } from 'mongoose';
 
 export type RegisteredProfileRecord = {
@@ -29,6 +30,7 @@ export type ProfilePostRecord = {
   firstSeen: string; lastSeen?: string; sourceKeys: string[];
   media?: Record<string, any>; preview?: Record<string, any>; coverage?: Record<string, any>;
   collectionFinalizedAt?: string;
+  mappingCheckpoint?: import('./post-mapping').MappingCheckpoint;
   publishedSnapshot?: import('./publication-readiness').PublishedSnapshot;
   isDeleted?: boolean; deletedAt?: string | null;
   metricsHistory?: unknown[];
@@ -61,9 +63,10 @@ export function createDomainModels(connection: Connection) {
     _id: String, shortcode: String, type: String, url: String, firstSeen: String, lastSeen: String,
     sourceKeys: [String], media: Schema.Types.Mixed, preview: Schema.Types.Mixed,
     coverage: Schema.Types.Mixed, metricsHistory: [Schema.Types.Mixed], collectionFinalizedAt: String,
-    publishedSnapshot: Schema.Types.Mixed, isDeleted: Boolean, deletedAt: String,
+    publishedSnapshot: Schema.Types.Mixed, mappingCheckpoint: mappingCheckpointSchema, isDeleted: Boolean, deletedAt: String,
   }, options), 'posts');
-  return { registrations, settings, analyses, profiles, metrics, posts };
+  const mappingDivergences = connection.model('MappingDivergence', mappingDivergenceSchema, 'post_mapping_divergences');
+  return { registrations, settings, analyses, profiles, metrics, posts, mappingDivergences };
 }
 
 export type DomainModels = ReturnType<typeof createDomainModels>;

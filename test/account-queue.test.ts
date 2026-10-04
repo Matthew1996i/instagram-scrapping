@@ -32,8 +32,23 @@ test('registered accounts and their publications retain separate queue ownership
   ]);
 });
 
+test('recovering a login releases an obsolete BullMQ pause but never clears a login restriction', async () => {
+  let pause = true, removed = 0;
+  const instagram = { readSessionStatus: async () => pause
+    ? { state: 'cooldown', nextRetryAt: new Date(Date.now() + 60000).toISOString() }
+    : { state: 'authenticated', nextRetryAt: null } };
+  const queue = new MongoQueueService({} as any, instagram as any, {} as any);
+  const lane = { getRateLimitTtl: async () => 50000, removeRateLimitKey: async () => { removed++; } };
+  await (queue as any).releaseStaleQueuePause(lane);
+  assert.equal(removed, 0);
+  pause = false;
+  await (queue as any).releaseStaleQueuePause(lane);
+  assert.equal(removed, 1);
+});
+
 test('dispatches another profile even while the first account dispatcher is waiting', { timeout: 3000 }, async t => {
   const sent: string[] = [];
+  const updates: any[] = [];
   let release!: () => void;
   let bobSent!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; });
@@ -49,7 +64,7 @@ test('dispatches another profile even while the first account dispatcher is wait
   } : name === 'jobs' ? {
     find: (filter: { account?: string; kind?: { $in?: string[] } }) => cursor(profiles.filter(row =>
       filter.account === row.account && filter.kind?.$in?.includes('profile'))),
-    updateMany: async () => undefined,
+    updateMany: async (filter: unknown) => { updates.push(filter); },
   } : { findOne: async () => ({ _id: 'profile' }) } } as unknown as MongoDatabaseService;
   const instagram = { readSessionStatus: async () => ({ state: 'authenticated', nextRetryAt: null }) } as unknown as InstagramService;
   const queue = new MongoQueueService(database, instagram, {} as JevService);
@@ -70,6 +85,9 @@ test('dispatches another profile even while the first account dispatcher is wait
   release();
   await dispatch;
   assert.deepEqual(sent.sort(), ['job-alice', 'job-bob']);
+  assert.ok(updates.some(filter => filter.state === 'queued' &&
+    filter.last_error?.$in?.includes('instagram_logins_unavailable')),
+  'tasks waiting for all logins must become eligible after one login recovers');
 });
 
 test('a paused global session does not stop another registered account from enqueuing comments', async () => {
@@ -109,12 +127,15 @@ test('a shared publication is queued under the profile that selected it', async 
   assert.deepEqual(inserted.map(job => [job.target, job.account]), [['shared', 'bob']]);
 });
 
-test('a new account session never inherits the global session cooldown', () => {
+test('all profile sessions expose the same login-wide cooldown', async () => {
   const instagram = new InstagramServiceClass({} as any);
-  Object.assign(instagram, { session: { status: () => ({ state: 'blocked',
-    nextRetryAt: '2026-10-02T20:00:00.000Z' }) } });
-  assert.equal(instagram.sessionStatus().state, 'blocked');
-  assert.equal(instagram.sessionStatus('alice').state, 'uninitialized');
+  const shared = { state: 'cooldown', nextRetryAt: '2026-10-05T20:00:00.000Z',
+    lastError: 'instagram_rate_limited', failures: 1, requestIntervalMs: 20000 };
+  Object.assign(instagram, { coordination: { gate: { status: async () => shared } } });
+  const mock = { readStatus: async () => ({ state: 'uninitialized', lastError: null }) };
+  Object.assign(instagram, { session: mock });
+  assert.equal((await instagram.sessionStatus()).state, 'cooldown');
+  assert.equal((await instagram.sessionStatus('alice')).nextRetryAt, shared.nextRetryAt);
 });
 
 test('paused network jobs stay pending while other profiles and analysis advance, then resume when due', async () => {

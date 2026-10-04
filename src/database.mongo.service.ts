@@ -12,6 +12,7 @@ import { ensureMongoIndexes, projectCapture } from './mongo-projection';
 import { logger } from './logging';
 import { createDomainModels, type DomainModels } from './mongoose-models';
 import type { RelationshipCapture } from './social-graph';
+import { completeMappingCheckpoint, comparePostMetrics, mergeKnownMetrics } from './post-mapping';
 
 type Row = Document & { _id: string };
 const iso = () => new Date().toISOString();
@@ -60,8 +61,21 @@ export class MongoDatabaseService implements OnModuleInit, OnModuleDestroy, OnAp
     const started = Date.now();
     try {
       // The on-disk journal remains until all idempotent projections finish.
-      await projectCapture(this.database, event);
       const hash = captureHash(event.payload);
+      const checkpoints = this.collection<Row>('browser_checkpoints');
+      const checkpointId = `${event.kind}:${event.source}`;
+      const previous = await checkpoints.findOne({ _id: checkpointId });
+      if (previous?.hash === hash && event.kind !== 'metrics') {
+        await checkpoints.updateOne({ _id: checkpointId }, { $set: { lastSeenAt: event.capturedAt } });
+        logger().info({ component: 'database', event: 'capture_unchanged', source: event.source, kind: event.kind }, 'capture_unchanged');
+        return;
+      }
+      await projectCapture(this.database, event);
+      // Commit the checkpoint only AFTER all projections succeed. A crash replays the journal safely.
+      await checkpoints.updateOne({ _id: checkpointId }, { $set: {
+        hash, kind: event.kind, source: event.source, snapshot: event.payload,
+        committedAt: event.capturedAt, lastSeenAt: event.capturedAt,
+      } }, { upsert: true });
       const id = `${event.kind}:${event.source}:${hash}`;
       await this.collection<Row>('capture_receipts').updateOne({ kind: event.kind, source: event.source, hash }, {
         $setOnInsert: { _id: id, firstCapturedAt: event.capturedAt },
@@ -94,10 +108,84 @@ export class MongoDatabaseService implements OnModuleInit, OnModuleDestroy, OnAp
     following: number | null; posts: number | null }): Promise<void> {
     await this.models.metrics.create({ _id: `${metric.username}:${metric.capturedAt}`, ...metric });
   }
-  async saveProfile(profile: Profile): Promise<void> { await this.journal.save('profile', `profile:${profile.username}`, profile); }
-  async saveMedia(media: Media): Promise<void> { await this.journal.save('media', `media:${media.shortcode}`, media); }
+  async saveProfile(profile: Profile): Promise<void> {
+    await this.journal.save('profile', `profile:${profile.username}`, profile);
+    await this.updateProfileMappingCheckpoint(profile.username);
+  }
+  async updateProfileMappingCheckpoint(username: string): Promise<void> {
+    const profile = await this.collection<Row>('profiles').findOne({ _id: username });
+    const posts = this.collection('posts');
+    const source = { sourceKeys: `profile:${username}`, isDeleted: { $ne: true } };
+    const [discovered, completed] = await Promise.all([
+      posts.countDocuments(source), posts.countDocuments({ ...source, 'mappingCheckpoint.status': 'complete' }),
+    ]);
+    const expected = profile?.counts?.posts ?? null;
+    const complete = profile?.discoveryComplete === true && discovered === completed &&
+      Number.isSafeInteger(expected) && discovered >= expected;
+    await this.collection<Row>('profile_mapping_checkpoints').updateOne({ _id: username }, { $set: {
+      version: 1, username, status: complete ? 'complete' : 'partial', expected,
+      discovered, completed, pending: discovered - completed, updatedAt: iso(),
+    } }, { upsert: true });
+  }
+  async saveMedia(media: Media): Promise<void> {
+    const posts = this.collection<Row>('posts');
+    const before = await posts.findOne({ _id: media.shortcode });
+    const comparison = comparePostMetrics(before?.media?.metrics, media.metrics);
+    const observedAt = media.fetchedAt;
+    const divergences = this.collection<Row>('post_mapping_divergences');
+    await divergences.updateOne({ _id: media.shortcode }, { $set: {
+      version: 1, shortcode: media.shortcode, observedAt, differences: comparison.differences,
+      unavailableMetrics: comparison.unavailable, status: comparison.differences.length ? 'pending' : 'unchanged', resolvedAt: null,
+    } }, { upsert: true });
+    // A partial page cannot erase known counters or descriptive media fields.
+    const merged: Media = { ...media, metrics: mergeKnownMetrics(before?.media?.metrics, media.metrics),
+      imageUrl: media.imageUrl || before?.media?.imageUrl || null,
+      caption: media.caption || before?.media?.caption || null,
+      description: media.description || before?.media?.description || null,
+      publishedAt: media.publishedAt || before?.media?.publishedAt || null,
+      videoUrl: media.videoUrl || before?.media?.videoUrl || null,
+      owner: media.owner || before?.media?.owner || null, location: media.location || before?.media?.location || null,
+      assets: media.assets?.length ? media.assets : before?.media?.assets ?? media.assets };
+    await this.journal.save('media', `media:${media.shortcode}`, merged);
+    const commentsChanged = comparison.differences.some(d => d.field === 'commentCount');
+    if (commentsChanged && before?.coverage?.comments?.status === 'complete') {
+      await posts.updateOne({ _id: media.shortcode }, { $set: {
+        refreshRequestedAt: observedAt,
+        'coverage.comments.status': 'partial', 'coverage.comments.nextCursor': null,
+        'coverage.comments.reason': 'observed_comment_count_changed',
+        'coverage.replies.status': 'partial',
+      } });
+    }
+    const pendingComments = commentsChanged || before?.coverage?.comments?.status !== 'complete';
+    await divergences.updateOne({ _id: media.shortcode, observedAt }, { $set: {
+      status: pendingComments ? 'pending_comments' : comparison.differences.length ? 'resolved' : 'unchanged',
+      ...(pendingComments ? { resolvedAt: null } : { resolvedAt: observedAt }),
+    } });
+  }
   async saveComments(shortcode: string, comments: Comment[], result?: CommentsResult): Promise<void> {
     await this.journal.save('comments', `media:${shortcode}`, { ...result, shortcode, comments });
+    await this.finalizeStoredPost(shortcode);
+  }
+  async finalizeStoredPost(shortcode: string): Promise<boolean> {
+    const posts = this.collection<Row>('posts');
+    const post = await posts.findOne({ _id: shortcode });
+    if (!post) return false;
+    const stored = await this.collection('comments').countDocuments({ shortcode,
+      isPlaceholder: false, isDeleted: { $ne: true } });
+    const at = iso();
+    const checkpoint = completeMappingCheckpoint({ media: post.media, coverage: post.coverage }, stored, at);
+    if (!checkpoint) return false;
+    if (post.mappingCheckpoint?.contentHash === checkpoint.contentHash && !post.refreshRequestedAt) return true;
+    const saved = await posts.updateOne({ _id: shortcode, media: post.media, coverage: post.coverage,
+      refreshRequestedAt: post.refreshRequestedAt ?? null }, { $set: {
+      collectionFinalizedAt: at, refreshRequestedAt: null, mappingCheckpoint: checkpoint,
+      publishedSnapshot: { media: post.media, coverage: post.coverage, collectedCommentCount: stored, publishedAt: at },
+    }, $unset: { collectionRetryAt: '', collectionFailedAt: '' } });
+    if (saved.modifiedCount) await this.collection<Row>('post_mapping_divergences').updateOne(
+      { _id: shortcode, observedAt: { $lte: at } }, { $set: { status: 'resolved', resolvedAt: at } });
+    for (const source of post.sourceKeys ?? []) if (source.startsWith('profile:'))
+      await this.updateProfileMappingCheckpoint(source.slice(8));
+    return saved.modifiedCount > 0;
   }
   async saveLikes(result: LikesResult): Promise<void> { await this.journal.save('likes', `media:${result.shortcode}`, result); }
   async saveFeed(links: Profile['links']): Promise<void> { await this.journal.save('feed', 'feed', links); }

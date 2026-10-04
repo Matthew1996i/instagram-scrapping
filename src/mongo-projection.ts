@@ -5,6 +5,7 @@ import { countryCatalog, locateCountry } from './geography';
 import { normalizeTerm } from './normalize-term';
 import type { RelationshipCapture } from './social-graph';
 import { KeyedTasks } from './keyed-tasks';
+import { captureHash } from './capture-deduplication';
 import { publicationReady, type PublishedSnapshot } from './publication-readiness';
 
 const postTasks = new KeyedTasks();
@@ -70,10 +71,21 @@ export function storedCommentFields(comment: Comment) {
 }
 
 export function preserveProfileDiscovery(current: Profile, previous?: Partial<Profile> | null): Profile {
+  const text = (value: unknown, fallback: string | null | undefined) =>
+    typeof value === 'string' && value.trim() ? value : fallback;
+  const url = (value: unknown, fallback: string | null | undefined) => {
+    try { const parsed = new URL(String(value));
+      return ['https:', 'http:'].includes(parsed.protocol) && !parsed.username && !parsed.password ? String(value) : fallback;
+    } catch { return fallback; }
+  };
   current = { ...current,
-    fullName: current.fullName ?? previous?.fullName,
-    imageUrl: current.imageUrl ?? previous?.imageUrl ?? null,
-    category: current.category ?? previous?.category,
+    title: text(current.title, previous?.title) ?? null,
+    description: text(current.description, previous?.description) ?? null,
+    biography: text(current.biography, previous?.biography),
+    externalUrl: url(current.externalUrl, previous?.externalUrl),
+    fullName: text(current.fullName, previous?.fullName),
+    imageUrl: url(current.imageUrl, previous?.imageUrl) ?? null,
+    category: text(current.category, previous?.category),
     isPrivate: current.isPrivate ?? previous?.isPrivate,
     isVerified: current.isVerified ?? previous?.isVerified,
     counts: {
@@ -312,14 +324,19 @@ async function projectCaptureUnlocked(db: Db, event: CaptureEvent): Promise<void
     if (event.kind === 'comments') {
       const comments = Array.isArray(event.payload) ? event.payload as Comment[] : payload.comments ?? [];
       for (const comment of comments) {
-        if (comment.author) await upsertAccount(db, comment.author, at);
         const coll = db.collection<Row>('comments');
         const existing = await coll.findOne({ _id: comment.id });
+        const sourceKeys = [...new Set([...post.sourceKeys, ...(post.termMatches ?? []).map(t => `term:${t.id}`)])];
+        if (existing && !existing.isDeleted && !existing.isPlaceholder &&
+            captureHash(storedCommentFields(existing as unknown as Comment)) === captureHash(storedCommentFields(comment)) &&
+            captureHash(existing.sourceKeys ?? []) === captureHash(sourceKeys) &&
+            existing.geographicStatus === post.geographicStatus && existing.countryCode === post.countryCode) continue;
+        if (comment.author) await upsertAccount(db, comment.author, at);
         if (!existing || existing.fetchedAt <= at)
           await coll.updateOne({ _id: comment.id }, { $set: {
             shortcode, ...storedCommentFields(comment),
             fetchedAt: at, lastSeen: at,
-            sourceKeys: [...new Set([...post.sourceKeys, ...(post.termMatches ?? []).map(t => `term:${t.id}`)])],
+            sourceKeys,
             geographicStatus: post.geographicStatus, countryCode: post.countryCode,
             authorId: comment.author ? keyForAccount(comment.author) : null,
             isPlaceholder: false, isDeleted: false, deletedAt: null,
