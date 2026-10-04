@@ -50,7 +50,7 @@ export const ProfileCard = ({ profile }: { profile: Registration }) => {
       className="flex min-w-0 items-start gap-3 px-5 pb-4 pt-5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#a892ff]">
       <span className="grid size-12 shrink-0 place-items-center overflow-hidden rounded-[5px] bg-[#393050] text-xl font-bold text-[#dacdff]">
         {snapshot?.imageUrl && !imageFailed
-          ? <img className="size-full object-cover" src={snapshot.imageUrl} alt={`Foto de @${profile.username}`} onError={() => setImageFailed(true)} /> : '@'}
+          ? <img className="size-full object-cover" src={`/api/profiles/${encodeURIComponent(profile.username)}/avatar`} alt={`Foto de @${profile.username}`} onError={() => setImageFailed(true)} /> : '@'}
       </span>
       <span className="flex min-w-0 flex-1 flex-col gap-1">
         <strong className="truncate text-sm font-semibold text-[#f5f6fa]">@{profile.username}</strong>
