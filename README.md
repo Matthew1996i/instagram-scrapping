@@ -267,3 +267,13 @@ ficam em `src/mapping-schema.ts` e a comparação em `src/post-mapping.ts`.
 
 Para reconciliar capturas antigas já completas, sem nova requisição ao Instagram,
 execute `npx tsx scripts/reconcile-mapping-checkpoints.ts` com o `MONGODB_URI` do ambiente.
+
+A coleta agora intercala descoberta e mapeamento em lotes de até 10 pendências.
+`profile_discovery_progress.pendingShortcodes` identifica o lote atual; `processedShortcodes`
+evita comparar novamente um card antigo da aba com uma postagem recém-atualizada.
+A fila prioriza o lote e preserva a aba/conta da grade enquanto ela estiver saudável.
+Depois de concluir o lote, a rolagem continua. Cada publicação fica disponível no painel
+assim que seu próprio checkpoint completo for confirmado, sem esperar o perfil inteiro.
+
+Demonstração completa com duas abas:
+`LOGIN_INDEX=2 npx tsx scripts/demo-browser-audit.ts ipr.blefaroplastia`.

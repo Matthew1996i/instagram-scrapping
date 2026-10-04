@@ -13,6 +13,7 @@ import { logger } from './logging';
 import { createDomainModels, type DomainModels } from './mongoose-models';
 import type { RelationshipCapture } from './social-graph';
 import { completeMappingCheckpoint, comparePostMetrics, mergeKnownMetrics } from './post-mapping';
+import { publicationReady } from './publication-readiness';
 
 type Row = Document & { _id: string };
 const iso = () => new Date().toISOString();
@@ -103,6 +104,20 @@ export class MongoDatabaseService implements OnModuleInit, OnModuleDestroy, OnAp
       { projection: { shortcode: 1, type: 1, url: 1, preview: 1, media: 1 } }).toArray();
     return rows.map(row => ({ shortcode: row.shortcode as string, type: row.type === 'reel' ? 'reel' : 'post',
       url: row.url as string, preview: row.preview as Profile['links'][number]['preview'] | undefined }));
+  }
+  async pendingMapping(shortcodes: string[], observedAt?: string): Promise<string[]> {
+    if (!shortcodes.length) return [];
+    const posts = await this.collection<Row>('posts').find({ _id: { $in: shortcodes } }).toArray();
+    const byCode = new Map(posts.map(post => [post._id, post]));
+    return [...new Set(shortcodes)].filter(shortcode => {
+      const post = byCode.get(shortcode);
+      if (post?.isDeleted || post?.geographicStatus === 'excluded') return false;
+      if (!post || post.refreshRequestedAt) return true;
+      if (!publicationReady({ media: post.media, coverage: post.coverage },
+          post.mappingCheckpoint?.storedComments ?? post.coverage?.comments?.collected ?? 0)) return true;
+      if (observedAt && post.mappingCheckpoint?.completedAt >= observedAt) return false;
+      return comparePostMetrics(post.media?.metrics, post.preview?.metrics).differences.length > 0;
+    });
   }
   async saveProfileMetric(metric: { username: string; capturedAt: string; followers: number | null;
     following: number | null; posts: number | null }): Promise<void> {

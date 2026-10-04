@@ -31,6 +31,7 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
   private readonly session = new InstagramSession({ ...this.options, account: 'login_1' }, {}, this.pacer);
   private readonly loginContext = new AsyncLocalStorage<number>();
   private readonly rotation = new LoginRotation();
+  private readonly retainedLogins = new Map<string, number>();
   private readonly loggedLoginStates = new Map<number, string>();
   private readonly logins: Array<{ session: InstagramSession; coordination: Awaited<ReturnType<typeof createLoginRequestGate>> }> = [];
   private readonly accountContext = new AsyncLocalStorage<string>();
@@ -83,9 +84,26 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
     return this.loginContext.run(index, () => operation(this.logins[index].session));
   }
 
-  private withPage<T>(url: string, extract: (page: Page) => Promise<T>, observe?: (page: Page) => void,
+  private async withPage<T>(url: string, extract: (page: Page) => Promise<T>, observe?: (page: Page) => void,
     retainPage?: (result: T) => boolean, priority: 'metrics' | 'collection' = 'collection'): Promise<T> {
-    return this.withSession(priority, session => session.run(url, extract, observe, retainPage, priority));
+    const run = () => this.withSession(priority, session => {
+      const index = this.loginContext.getStore();
+      if (retainPage && index !== undefined) this.retainedLogins.set(url, index);
+      const retain = retainPage ? (result: T) => {
+        const keep = retainPage(result);
+        if (!keep) this.retainedLogins.delete(url);
+        return keep;
+      } : undefined;
+      return session.run(url, extract, observe, retain, priority);
+    });
+    const owner = retainPage ? this.retainedLogins.get(url) : undefined;
+    if (owner !== undefined) {
+      const statuses = await this.loginStatuses();
+      if (statuses[owner] && loginAvailable(statuses[owner], priority))
+        return this.loginContext.run(owner, run);
+      this.retainedLogins.delete(url);
+    }
+    return run();
   }
 
   runForAccount<T>(account: string | undefined, operation: () => Promise<T>,
@@ -128,9 +146,17 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
     this.parseLimit(rawLimit, 50, 2000);
     const capture = new BrowserProfileCapture(username);
     const known = new Map((await this.database.discoveredLinks(username)).map(link => [link.shortcode, link]));
-    const progress = this.database.collection<{ _id: string; complete?: boolean; seenShortcodes?: string[] }>('profile_discovery_progress');
+    const progress = this.database.collection<{ _id: string; complete?: boolean; seenShortcodes?: string[]; pendingShortcodes?: string[]; processedShortcodes?: string[]; updatedAt?: string }>('profile_discovery_progress');
     const previous = await progress.findOne({ _id: username });
-    const seen = new Set(previous?.complete ? [] : previous?.seenShortcodes ?? []);
+    if (previous?.pendingShortcodes?.length) {
+      const waiting = await this.database.pendingMapping(previous.pendingShortcodes, previous.updatedAt);
+      const stored = await this.database.collection('profiles').findOne({ _id: username } as any);
+      if (waiting.length && stored) return { ...stored, discoveryBatch: { pendingShortcodes: waiting, observedAt: new Date().toISOString() } } as unknown as Profile;
+    }
+    const seen = new Set(previous?.complete && !previous.pendingShortcodes?.length ? [] : previous?.seenShortcodes ?? []);
+    const processed = new Set(previous?.complete && !previous.pendingShortcodes?.length ? [] : previous?.processedShortcodes ?? []);
+    for (const shortcode of previous?.pendingShortcodes ?? []) processed.add(shortcode);
+    let pendingShortcodes: string[] = [];
     const observed = new Map<string, Media>();
     const pending: Promise<void>[] = [];
     let complete = false;
@@ -147,7 +173,8 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
         title: details.fullName || username, description: details.biography, ...details,
         counts: { ...counts, posts }, links: [...known.values()].sort((a, b) =>
           (b.preview?.publishedAt ?? '').localeCompare(a.preview?.publishedAt ?? '')),
-        discoveredCount: known.size, discoveryComplete: complete, fetchedAt: new Date().toISOString() });
+        discoveredCount: known.size, discoveryComplete: complete,
+        discoveryBatch: { pendingShortcodes, observedAt: new Date().toISOString() }, fetchedAt: new Date().toISOString() });
       // Retain the actual browser tab between tasks. Known cards are traversed, never treated as the end.
       for (let step = 0; step < 40; step++) {
         await Promise.all(pending.splice(0));
@@ -170,10 +197,14 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
         await this.database.captureLinks(links, `profile:${username}`);
         // No spinner alone is not proof. Require all reported cards to have been observed as well.
         complete = state.bottom && !state.loading && Number.isSafeInteger(posts) && seen.size >= posts;
+        const candidates = links.map(link => link.shortcode).filter(shortcode => !processed.has(shortcode));
+        const unresolved = await this.database.pendingMapping(candidates);
+        pendingShortcodes = unresolved.slice(0, 10);
+        for (const shortcode of candidates) if (!unresolved.includes(shortcode)) processed.add(shortcode);
         await this.database.saveProfile(snapshot());
         await progress.updateOne({ _id: username }, { $set: { complete, transport: 'browser-scroll',
-          seenShortcodes: [...seen], scrollY: state.scrollY, updatedAt: new Date().toISOString() } }, { upsert: true });
-        if (complete) break;
+          seenShortcodes: [...seen], processedShortcodes: [...processed], pendingShortcodes, scrollY: state.scrollY, updatedAt: new Date().toISOString() } }, { upsert: true });
+        if (complete || pendingShortcodes.length) break;
         await pace(page);
         await page.mouse.wheel(0, 850);
         await page.waitForTimeout(2500);
@@ -189,7 +220,7 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
           for (const media of extractMedia(payload)) observed.set(media.shortcode, media);
         }).catch(() => undefined));
       });
-    }, result => !result.discoveryComplete);
+    }, result => !result.discoveryComplete || !!result.discoveryBatch?.pendingShortcodes.length);
   }
 
   async metrics(rawUsername: string) {
@@ -348,10 +379,16 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
     const observed = new Map<string, Media>();
     const pending: Promise<void>[] = [];
     return this.withPage(`https://www.instagram.com/${type === 'reel' ? 'reel' : 'p'}/${shortcode}/`, async page => {
-      await page.waitForTimeout(1500);
-      await Promise.all(pending);
-      for (const payload of await embeddedMediaData(page))
-        for (const media of extractMedia(payload, shortcode)) observed.set(media.shortcode, media);
+      const readLoadedMedia = async () => {
+        await Promise.all(pending);
+        for (const payload of await embeddedMediaData(page))
+          for (const media of extractMedia(payload, shortcode)) observed.set(media.shortcode, media);
+      };
+      await readLoadedMedia();
+      if (!observed.has(shortcode)) {
+        await page.waitForTimeout(1500);
+        await readLoadedMedia();
+      }
       const exposed = observed.get(shortcode);
       if (!exposed) throw new ContentUnavailable('browser_media_not_exposed');
       const media: Media = { ...exposed, type: exposed.type === 'reel' ? 'reel' : type, fetchedAt: new Date().toISOString() };
@@ -476,6 +513,16 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
           if (previous && comment.replyCount != null && previous.replyCount !== comment.replyCount)
             threads[comment.id] = { complete: false, nextCursor: null, cursorName: 'max_id' };
           comments.set(comment.id, comment);
+        }
+        // Only an explicit exhausted connection can replace a reply request.
+        // Matching counters alone do not prove that pagination has ended.
+        for (const raw of payload.comments) {
+          const connection = raw?.edge_threaded_comments;
+          const parent = parsed.find(comment => !comment.parentId && comment.id === String(raw?.pk ?? raw?.id));
+          if (!parent || connection?.page_info?.has_next_page !== false || !Array.isArray(connection.edges)) continue;
+          const loaded = parsed.filter(comment => comment.parentId === parent.id).length;
+          if (Number.isSafeInteger(connection.count) && connection.count >= 0 && loaded === connection.count)
+            threads[parent.id] = { complete: true, nextCursor: null, cursorName: 'max_id' };
         }
         const next = payload.next_min_id ?? payload.next_max_id;
         cursorName = payload.next_min_id != null ? 'min_id' : 'max_id';

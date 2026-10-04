@@ -33,35 +33,33 @@ async function main() {
     };
     await banner();
     const timer = setInterval(() => { void banner().catch(() => undefined); }, 3000);
-    try { const result = await extract(page); await page.waitForTimeout(3000); return result; }
+    try { return await extract(page); }
     finally { clearInterval(timer); }
   }, observe, retain);
   try {
     await database.onModuleInit();
-    let profile;
-    do {
-      profile = await collector.profile(username, '2000');
-      console.log(JSON.stringify({ event: 'visible_discovery_checkpoint', discovered: profile.discoveredCount,
-        reported: profile.counts?.posts, complete: profile.discoveryComplete }));
-    } while (!profile.discoveryComplete);
-    let skipped = 0; let mapped = 0;
-    for (const link of profile.links) {
-      const post = await database.collection('posts').findOne({ shortcode: link.shortcode });
-      const stored = await database.collection('comments').countDocuments({ shortcode: link.shortcode,
-        isPlaceholder: false, isDeleted: { $ne: true } });
-      const comparison = comparePostMetrics(post?.media?.metrics, link.preview?.metrics);
-      const observed = comparison.unavailable.length < 7;
-      if (post && publicationReady(post, stored) && observed && comparison.differences.length === 0 && !post.refreshRequestedAt) {
-        await database.finalizeStoredPost(link.shortcode); skipped++; continue;
+    let mapped = 0;
+    for (;;) {
+      stage = `Descobrindo o próximo lote de @${username} e comparando com o MongoDB local`;
+      const profile = await collector.profile(username, '2000');
+      const pending = profile.discoveryBatch?.pendingShortcodes ?? [];
+      console.log(JSON.stringify({ event: 'visible_discovery_batch', discovered: profile.discoveredCount,
+        reported: profile.counts?.posts, discoveryComplete: profile.discoveryComplete, pending: pending.length }));
+      if (profile.discoveryComplete && !pending.length) break;
+      for (const shortcode of pending) {
+        stage = `${shortcode}: comparando métricas e mapeando pendências. ${mapped} postagens concluídas nesta execução`;
+        let result;
+        do {
+          result = await collector.comments(shortcode, '1000');
+          console.log(JSON.stringify({ event: 'visible_mapping_result', shortcode,
+            comments: result.comments.length, complete: !result.partial }));
+          if (result.partial && !result.coverage.nextCursor && result.coverage.status !== 'complete')
+            throw new Error('comment_pagination_unavailable');
+        } while (result.partial);
+        mapped++;
       }
-      stage = `${link.shortcode}: ${comparison.differences.length} divergências; ${skipped} sem alteração; ${mapped} atualizadas`;
-      // Reads current media, compares counters, and resumes comments only if needed.
-      const result = await collector.comments(link.shortcode, '1000');
-      mapped++;
-      console.log(JSON.stringify({ event: 'visible_mapping_result', shortcode: link.shortcode,
-        differences: comparison.differences.map(d => d.field), comments: result.comments.length, complete: !result.partial }));
     }
-    console.log(JSON.stringify({ event: 'visible_audit_finished', username, skipped, mapped }));
+    console.log(JSON.stringify({ event: 'visible_audit_finished', username, mapped }));
   } finally {
     await session.close(); gate.close(); await database.onModuleDestroy(); await database.onApplicationShutdown();
   }

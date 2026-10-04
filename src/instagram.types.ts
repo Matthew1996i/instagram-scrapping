@@ -15,6 +15,7 @@ export interface Profile {
       metrics: Metrics | null } }>;
   fetchedAt: string;
   discoveryComplete?: boolean;
+  discoveryBatch?: { pendingShortcodes: string[]; observedAt: string };
   discoveredCount?: number;
   counts?: { followers: number | null; following: number | null; posts: number | null };
 }

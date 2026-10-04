@@ -271,12 +271,15 @@ export class MongoQueueService implements OnApplicationBootstrap, OnModuleDestro
           Number((post as any).coverage?.comments?.collected ?? 0);
       }
       for (const post of posts) blocked.add(String(post.shortcode));
-      const snapshot = await this.database.collection<{ _id: string; discoveryComplete?: boolean; links?: Profile['links'] }>('profiles').findOne({ _id: username },
-        { projection: { discoveryComplete: 1, links: 1 } });
+      const snapshot = await this.database.collection<{ _id: string; discoveryComplete?: boolean; links?: Profile['links']; discoveryBatch?: Profile['discoveryBatch'] }>('profiles').findOne({ _id: username },
+        { projection: { discoveryComplete: 1, links: 1, discoveryBatch: 1 } });
       if (!snapshot?.links?.length) continue;
       const progress = await this.database.collection<{ _id: string; pausedUntil?: string; targetCompleted?: number }>('profile_collection_progress').findOne({ _id: username });
       const completed = posts.filter(post => post.collectionFinalizedAt).length;
-      const next = nextProfilePublication((snapshot.links ?? []) as Profile['links'], posts as any,
+      const batch = new Set(snapshot.discoveryBatch?.pendingShortcodes ?? []);
+      const ordered = [...snapshot.links.filter(link => batch.has(link.shortcode)),
+        ...snapshot.links.filter(link => !batch.has(link.shortcode))];
+      const next = nextProfilePublication(ordered, posts as any,
         !progress?.targetCompleted || completed < progress.targetCompleted);
       if (next) {
         activeAccounts.add(username);
@@ -489,7 +492,8 @@ export class MongoQueueService implements OnApplicationBootstrap, OnModuleDestro
           const registered = await this.database.collection<Document & { _id: string }>('registered_profiles')
             .findOne({ _id: `instagram:${job.target}`, enabled: true });
           if (registered) await this.enqueueInitialAnalysis(job.target);
-          if (registered && !(result as Profile).discoveryComplete) {
+          if (registered && (!(result as Profile).discoveryComplete || (result as Profile).discoveryBatch?.pendingShortcodes.length)) {
+            await this.prioritizeRegisteredPosts(job.target);
             await this.jobs.updateOne({ _id: job.id, owner: this.owner, state: 'running' }, {
               $set: { state: 'queued', result, owner: null, lease_until: null,
                 available_at: later(60), updated_at: iso() }, $inc: { attempts: -1 },

@@ -130,3 +130,21 @@ test('a changed reply counter reopens only that thread after a metric divergence
   assert.equal(result.comments.length, 3);
   assert.equal(run.paths.length, 4);
 });
+
+test('explicitly exhausted embedded reply connection avoids a duplicate request', async () => {
+  const run = fixture([rootEnd([{ ...parent(1), edge_threaded_comments: {
+    count: 1, page_info: { has_next_page: false }, edges: [{ node: reply('101') }],
+  } }])]);
+  const result = await run.collect();
+  assert.equal(result.partial, false);
+  assert.equal(result.comments.length, 2);
+  assert.equal(run.paths.length, 1);
+});
+
+test('matching embedded reply count without an end marker still checks pagination', async () => {
+  const run = fixture([rootEnd([{ ...parent(1), edge_threaded_comments: {
+    count: 1, edges: [{ node: reply('101') }],
+  } }]), replyEnd([reply('101')])]);
+  assert.equal((await run.collect()).partial, false);
+  assert.equal(run.paths.length, 2);
+});
