@@ -140,7 +140,10 @@ export class MongoMonitoringService implements OnApplicationBootstrap, OnModuleD
         followers: current?.followers ?? snapshot.counts?.followers ?? metric?.followers ?? null,
         following: current?.following ?? snapshot.counts?.following ?? metric?.following ?? null,
         posts: current?.posts ?? snapshot.counts?.posts ?? metric?.posts ?? postMetrics[index]?.posts ?? null,
-      } } : null };
+      } } : metric ? { username: profile.username, fetchedAt: metric.capturedAt,
+        fullName: account?.fullName ?? null, imageUrl: account?.profilePictureUrl ?? null,
+        isPrivate: account?.isPrivate ?? null, isVerified: account?.isVerified ?? null,
+        counts: { followers: metric.followers, following: metric.following, posts: metric.posts } } : null };
     });
   }
   async removeRegisteredProfile(username: string) {
@@ -162,6 +165,8 @@ export class MongoMonitoringService implements OnApplicationBootstrap, OnModuleD
       $setOnInsert: { created_at: at, next_run_at: at },
     }, { upsert: true });
     if (value.enabled) {
+      // A lightweight first reading must not wait for publication discovery.
+      await this.queue.enqueue('metrics', value.username);
       await this.queue.prioritizeRegisteredPosts(value.username);
       const snapshot = await this.database.models.profiles.findOne({ _id: value.username },
         { fetchedAt: 1, isPrivate: 1, isVerified: 1, counts: 1 }).lean();

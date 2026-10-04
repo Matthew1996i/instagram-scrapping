@@ -21,12 +21,14 @@ test('registering an existing profile preserves its persisted next collection ti
   const database = { models: { registrations, profiles: { findOne: () => ({ lean: async () => ({
     isPrivate: false, isVerified: false, counts: { followers: 100 },
   }) }) } } };
-  const queue = { prioritizeRegisteredPosts: async () => undefined,
+  const queued: string[] = [];
+  const queue = { enqueue: async (kind: string) => { queued.push(kind); }, prioritizeRegisteredPosts: async () => undefined,
     enqueueInitialAnalysis: async () => undefined };
   const service = new MongoMonitoringService(database as any, queue as any);
   await service.registerProfile({ source: 'instagram', username: 'ipr.blefaroplastia' });
   assert.equal(update.$set.next_run_at, undefined);
   assert.ok(update.$setOnInsert.next_run_at);
+  assert.equal(queued[0], 'metrics');
 });
 
 test('startup restores the metric schedule from the last dedicated reading', async () => {

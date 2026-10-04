@@ -15,14 +15,15 @@ const complete: Profile = { username: 'alice', url: 'https://www.instagram.com/a
   isPrivate: false, isVerified: false, counts: { followers: 100, following: 8, posts: 10 },
   fetchedAt: '2026-10-02T12:00:00Z', links: [] };
 
-test('first registration stays locked until initial profile information is available', () => {
+test('initial metrics display without waiting for photo or profile metadata', () => {
   assert.equal(hasInitialProfile(registration), false);
   assert.equal(hasInitialProfile({ ...registration, snapshot: { fetchedAt: complete.fetchedAt,
     imageUrl: complete.imageUrl, counts: { followers: 100 } } }), false);
   assert.equal(hasInitialProfile({ ...registration, snapshot: complete }), true);
   assert.equal(hasInitialProfile({ ...registration, snapshot: { ...complete,
     counts: { followers: 100 } } }), false);
-  assert.equal(hasInitialProfile({ ...registration, snapshot: { ...complete, imageUrl: null } }), false);
+  assert.equal(hasInitialProfile({ ...registration, snapshot: { ...complete, imageUrl: null,
+    isPrivate: null, isVerified: null } }), true);
 });
 
 test('partial refresh retains initial fields, while explicit false and zero still update them', () => {
@@ -75,4 +76,16 @@ test('empty or invalid profile fields preserve prior values and valid changes re
   assert.equal(changed.biography, 'Updated');
   assert.equal(changed.fullName, 'New name');
   assert.equal(changed.externalUrl, 'https://example.org');
+});
+
+test('a saved first metric is visible before publication discovery creates a profile snapshot', async () => {
+  const database = { models: {
+    registrations: { find: () => ({ sort: () => ({ lean: async () => [registration] }) }) },
+    profiles: { find: () => ({ lean: async () => [] }) },
+    metrics: { findOne: () => ({ sort: () => ({ lean: async () => ({ capturedAt: complete.fetchedAt,
+      ...complete.counts }) }) }) },
+  }, collection: () => ({ find: () => ({ toArray: async () => [] }) }) } as unknown as MongoDatabaseService;
+  const [profile] = await new MongoMonitoringService(database, {} as MongoQueueService).registeredProfiles();
+  assert.equal(profile.snapshot?.counts.followers, 100);
+  assert.equal(hasInitialProfile(profile), true);
 });
