@@ -13,13 +13,13 @@ import { hasInitialProfile } from '@/services/profiles/profile-readiness';
 const ProfileDeleteAction = ({ username }: { username: string }) => {
   const [confirming, setConfirming] = useState(false);
   return <div className="border-t border-[#303544] px-5 py-2 text-right">
-    {confirming ? <form action={deleteProfile} className="flex flex-wrap items-center justify-end gap-2">
+    {confirming ? <form action={deleteProfile} className="relative z-20 flex flex-wrap items-center justify-end gap-2">
       <input type="hidden" name="username" value={username} />
       <span className="mr-auto text-xs text-[#a4aabb]">Excluir perfil?</span>
       <Button type="button" variant="ghost" onClick={() => setConfirming(false)} className="h-7 rounded-[5px] bg-transparent px-2 text-xs text-[#c8ccda]">Cancelar</Button>
       <Button type="submit" variant="destructive" className="h-7 rounded-[5px] bg-[#5d3038] px-2 text-xs text-[#ffd9dd]">Excluir</Button>
     </form> : <Button type="button" variant="ghost" aria-label={`Excluir @${username}`}
-      onClick={() => setConfirming(true)} className="h-7 rounded-[5px] bg-transparent px-2 text-xs text-[#d9a5aa]">Excluir perfil</Button>}
+      onClick={() => setConfirming(true)} className="relative z-20 h-7 rounded-[5px] bg-transparent px-2 text-xs text-[#d9a5aa]">Excluir perfil</Button>}
   </div>;
 };
 
@@ -45,9 +45,10 @@ export const ProfileCard = ({ profile }: { profile: Registration }) => {
   const verification = snapshot?.isVerified === true ? 'Verificada'
     : snapshot?.isVerified === false ? 'Não verificada' : 'Verificação pendente';
 
-  return <Card role="article" className="grid min-h-[224px] grid-rows-[126px_1fr_auto_auto] gap-0 rounded-[5px] border border-[#303544] bg-[#1b1e2b] py-0 shadow-none ring-0 transition-colors hover:border-[#696284]">
+  return <Card role="article" className="relative grid min-h-[224px] grid-rows-[126px_1fr_auto_auto] gap-0 rounded-[5px] border border-[#303544] bg-[#1b1e2b] py-0 shadow-none ring-0 transition-colors hover:border-[#696284]">
     <Link href={`/profiles/${encodeURIComponent(profile.username)}`}
-      className="flex min-w-0 items-start gap-3 px-5 pb-4 pt-5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#a892ff]">
+      aria-label={`Abrir perfil @${profile.username}`}
+      className="flex min-w-0 items-start gap-3 px-5 pb-4 pt-5 after:absolute after:inset-0 after:z-10 after:rounded-[5px] after:content-[''] focus-visible:outline-none focus-visible:after:outline focus-visible:after:outline-2 focus-visible:after:outline-offset-[-2px] focus-visible:after:outline-[#a892ff]">
       <span className="grid size-12 shrink-0 place-items-center overflow-hidden rounded-[5px] bg-[#393050] text-xl font-bold text-[#dacdff]">
         {snapshot?.imageUrl && !imageFailed
           ? <img className="size-full object-cover" src={`/api/profiles/${encodeURIComponent(profile.username)}/avatar`} alt={`Foto de @${profile.username}`} onError={() => setImageFailed(true)} /> : '@'}

@@ -8,12 +8,19 @@ import { chromium } from 'playwright';
 import type { Registration } from '../web/src/services/profiles/profiles.types';
 
 // Uses an isolated API fixture and the built frontend: never writes to a real database.
-test('registered profile updates from pending to metrics and completed metadata without a reload', {
+test('profile list refreshes automatically and the whole card navigates without intercepting deletion', {
   skip: process.env.PROFILES_REFRESH_BROWSER_TEST !== 'true', timeout: 60_000,
 }, async context => {
   let profiles: Registration[] = [];
   const api = createServer(async (request, response) => {
     response.setHeader('Content-Type', 'application/json');
+    if (request.url === '/registered-profiles/perfil.novo') {
+      if (request.method === 'DELETE') {
+        profiles = []; response.end(JSON.stringify({ removed: true }));
+      } else response.end(JSON.stringify({ registration: profiles[0], snapshot: profiles[0]?.snapshot,
+        history: [], posts: [], postCount: 0, analysis: null }));
+      return;
+    }
     if (request.url !== '/registered-profiles') { response.end('{}'); return; }
     if (request.method === 'POST') {
       const chunks: Buffer[] = [];
@@ -62,5 +69,29 @@ test('registered profile updates from pending to metrics and completed metadata 
   await page.getByText('Perfil analisado', { exact: true }).waitFor({ timeout: 10_000 });
   assert.equal(await page.getByLabel('Usuário do Instagram').inputValue(), 'outro.perfil');
   assert.equal(await page.getByText('Saúde/beleza', { exact: true }).count(), 1);
+  await page.getByRole('button', { name: 'Excluir @perfil.novo', exact: true }).click();
+  await page.getByRole('button', { name: 'Cancelar', exact: true }).waitFor();
+  assert.equal(new URL(page.url()).pathname, '/');
+  await page.getByRole('button', { name: 'Cancelar', exact: true }).click();
+  const card = page.getByRole('article');
+  const bounds = await card.boundingBox();
+  assert.ok(bounds);
+  // Include blank space at the bottom, away from the delete button.
+  const blankTarget = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest('a')?.pathname,
+    { x: bounds.x + 12, y: bounds.y + bounds.height - 12 });
+  assert.equal(blankTarget, '/profiles/perfil.novo');
+  const metricBounds = await card.getByText('123', { exact: true }).boundingBox();
+  assert.ok(metricBounds);
+  await page.mouse.click(metricBounds.x + metricBounds.width / 2, metricBounds.y + metricBounds.height / 2);
+  await page.waitForURL(`${base}/profiles/perfil.novo`);
+  await page.goBack();
+  await page.getByRole('link', { name: 'Abrir perfil @perfil.novo', exact: true }).focus();
+  await page.keyboard.press('Enter');
+  await page.waitForURL(`${base}/profiles/perfil.novo`);
+  await page.goBack();
+  await page.getByRole('button', { name: 'Excluir @perfil.novo', exact: true }).click();
+  await page.getByRole('button', { name: 'Excluir', exact: true }).click();
+  await page.getByText('Adicione um perfil para começar a acompanhar sua evolução.', { exact: true }).waitFor();
+  assert.equal(profiles.length, 0);
   assert.deepEqual(errors, []);
 });
