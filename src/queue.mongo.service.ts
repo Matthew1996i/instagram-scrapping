@@ -265,7 +265,7 @@ export class MongoQueueService implements OnApplicationBootstrap, OnModuleDestro
     for (const row of registered) {
       const username = String(row.username);
       const posts = await this.database.collection('posts').find({ sourceKeys: `profile:${username}` },
-        { projection: { shortcode: 1, type: 1, media: 1, coverage: 1, collectionFinalizedAt: 1, publishedSnapshot: 1, isDeleted: 1,
+        { projection: { shortcode: 1, type: 1, media: 1, preview: 1, lastSeen: 1, coverage: 1, collectionFinalizedAt: 1, publishedSnapshot: 1, isDeleted: 1,
           refreshRequestedAt: 1, collectionFailedAt: 1, collectionRetryAt: 1 } }).toArray();
       for (const post of posts) {
         (post as typeof post & { collectedCommentCount: number }).collectedCommentCount =
@@ -498,7 +498,7 @@ export class MongoQueueService implements OnApplicationBootstrap, OnModuleDestro
           const registered = await this.database.collection<Document & { _id: string }>('registered_profiles')
             .findOne({ _id: `instagram:${job.target}`, enabled: true });
           if (registered) await this.enqueueInitialAnalysis(job.target);
-          if (registered && (!(result as Profile).discoveryComplete || (result as Profile).discoveryBatch?.pendingShortcodes.length)) {
+          if (registered && !(result as Profile).discoveryComplete) {
             await this.prioritizeRegisteredPosts(job.target);
             await this.jobs.updateOne({ _id: job.id, owner: this.owner, state: 'running' }, {
               $set: { state: 'queued', result, owner: null, lease_until: null,

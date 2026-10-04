@@ -75,10 +75,8 @@ export class MongoMonitoringService implements OnApplicationBootstrap, OnModuleD
           ageSeconds: ageMs === null ? null : Math.floor(ageMs / 1000) }, 'profile_metrics_stale');
       if (due)
         await this.queue.enqueue('metrics', username);
-      const snapshot = await this.database.collection<{ _id: string; discoveryComplete?: boolean }>('profiles').findOne({ _id: username },
-        { projection: { discoveryComplete: 1 } });
-      if (!snapshot?.discoveryComplete)
-        await this.queue.enqueue('profile', username, String(profileLimit));
+      // A completed discovery is only a checkpoint. New publications can appear later.
+      await this.queue.enqueue('profile', username, String(profileLimit));
       await this.registrations.updateOne({ _id: profile._id, next_run_at: profile.next_run_at },
         { $set: { next_run_at: due ? next(3600) : nextMetricAt(latestMetric?.capturedAt) } });
     }

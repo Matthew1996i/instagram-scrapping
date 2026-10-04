@@ -152,13 +152,10 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
     const known = new Map((await this.database.discoveredLinks(username)).map(link => [link.shortcode, link]));
     const progress = this.database.collection<{ _id: string; complete?: boolean; seenShortcodes?: string[]; pendingShortcodes?: string[]; processedShortcodes?: string[]; scrollY?: number; updatedAt?: string }>('profile_discovery_progress');
     const previous = await progress.findOne({ _id: username });
-    if (previous?.pendingShortcodes?.length) {
-      const waiting = await this.database.pendingMapping(previous.pendingShortcodes, previous.updatedAt);
-      const stored = await this.database.collection('profiles').findOne({ _id: username } as any);
-      if (waiting.length && stored) return { ...stored, discoveryBatch: { pendingShortcodes: waiting, observedAt: new Date().toISOString() } } as unknown as Profile;
-    }
-    const seen = new Set(previous?.complete && !previous.pendingShortcodes?.length ? [] : previous?.seenShortcodes ?? []);
-    const processed = new Set(previous?.complete && !previous.pendingShortcodes?.length ? [] : previous?.processedShortcodes ?? []);
+    // Discovery must keep moving even when a publication cannot be mapped yet.
+    // The per-profile collection queue handles those publications independently.
+    const seen = new Set([...known.keys(), ...(previous?.seenShortcodes ?? [])]);
+    const processed = new Set(previous?.complete ? known.keys() : previous?.processedShortcodes ?? []);
     for (const shortcode of previous?.pendingShortcodes ?? []) processed.add(shortcode);
     let pendingShortcodes: string[] = [];
     const observed = new Map<string, Media>();
@@ -167,7 +164,7 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
     return this.withPage(`https://www.instagram.com/${username}/`, async page => {
       await page.waitForTimeout(1500);
       await dismissOptionalPrompts(page);
-      if (previous?.scrollY && previous.scrollY > 0) {
+      if (!previous?.complete && previous?.scrollY && previous.scrollY > 0) {
         await page.evaluate(target => {
           if (window.scrollY + window.innerHeight < target) window.scrollTo(0, target);
         }, previous.scrollY);
@@ -209,12 +206,12 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
         complete = state.bottom && !state.loading && Number.isSafeInteger(posts) && seen.size >= posts;
         const candidates = links.map(link => link.shortcode).filter(shortcode => !processed.has(shortcode));
         const unresolved = await this.database.pendingMapping(candidates);
-        pendingShortcodes = unresolved.slice(0, 10);
+        pendingShortcodes = [...new Set([...pendingShortcodes, ...unresolved])].slice(0, 10);
         for (const shortcode of candidates) if (!unresolved.includes(shortcode)) processed.add(shortcode);
         await this.database.saveProfile(snapshot());
         await progress.updateOne({ _id: username }, { $set: { complete, transport: 'browser-scroll',
           seenShortcodes: [...seen], processedShortcodes: [...processed], pendingShortcodes, scrollY: state.scrollY, updatedAt: new Date().toISOString() } }, { upsert: true });
-        if (complete || pendingShortcodes.length) break;
+        if (complete) break;
         await pace(page);
         await page.mouse.wheel(0, 850);
         await page.waitForTimeout(2500);
@@ -230,7 +227,7 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
           for (const media of extractMedia(payload)) observed.set(media.shortcode, media);
         }).catch(() => undefined));
       });
-    }, result => !result.discoveryComplete || !!result.discoveryBatch?.pendingShortcodes.length);
+    }, result => !result.discoveryComplete);
   }
 
   async metrics(rawUsername: string) {

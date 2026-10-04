@@ -137,13 +137,13 @@ test('profile scroll traverses known cards until the bottom without loading and 
   assert.ok(saved.some(p => !p.discoveryComplete));
 });
 
-test('a pending discovery batch yields before scrolling and resumes only after its posts finish', async () => {
-  let progress: any = null; let storedProfile: any = null; let finished = false; let scrolls = 0; let opened = 0;
+test('a pending mapping batch does not prevent discovery from reaching the next cards', async () => {
+  let progress: any = null; let storedProfile: any = null; let scrolls = 0; let opened = 0;
   const restored: number[] = [];
   const links = ['Known', 'Pending'].map(shortcode => ({ shortcode, type: 'post', url: `https://www.instagram.com/p/${shortcode}/` }));
   const database = {
     discoveredLinks: async () => links, captureLinks: async () => undefined,
-    pendingMapping: async (ids: string[]) => finished ? [] : ids.filter(id => id === 'Pending'),
+    pendingMapping: async (ids: string[]) => ids.filter(id => id === 'Pending'),
     saveProfile: async (profile: any) => { storedProfile = profile; },
     collection: (name: string) => ({ findOne: async () => name === 'profiles' ? storedProfile : progress,
       updateOne: async (_query: unknown, update: any) => { progress = update.$set; } }),
@@ -158,18 +158,46 @@ test('a pending discovery batch yields before scrolling and resumes only after i
       ? [{ user: { ...user, media_count: 2 } }] : { links, bottom: scrolls > 0, loading: false, scrollY: scrolls * 850 },
   };
   (service as any).withPage = async (_url: string, extract: any, _observe: any, retain: any) => {
-    opened++; const result = await extract(page); assert.equal(retain(result), !finished); return result;
+    opened++; const result = await extract(page); assert.equal(retain(result), false); return result;
   };
   const first = await service.profile('example');
   assert.deepEqual(first.discoveryBatch?.pendingShortcodes, ['Pending']);
-  assert.equal(scrolls, 0);
-  await service.profile('example');
-  assert.equal(opened, 1, 'no browser navigation while the batch is unfinished');
-  finished = true;
+  assert.equal(first.discoveryComplete, true);
+  assert.equal(scrolls, 1);
   progress.scrollY = 1200;
   const final = await service.profile('example');
   assert.equal(final.discoveryComplete, true);
   assert.deepEqual(final.discoveryBatch?.pendingShortcodes, []);
-  assert.equal(scrolls, 1);
-  assert.deepEqual(restored, [1200]);
+  assert.equal(opened, 2);
+  assert.deepEqual(restored, [], 'a completed checkpoint restarts at the top');
+});
+
+test('a completed checkpoint scans past known cards to find a newly published post', async () => {
+  let progress: any = { complete: true, seenShortcodes: ['Known'], processedShortcodes: ['Known'],
+    pendingShortcodes: [], scrollY: 1200 };
+  const known = { shortcode: 'Known', type: 'post' as const, url: 'https://www.instagram.com/p/Known/' };
+  const newcomer = { shortcode: 'New', type: 'post' as const, url: 'https://www.instagram.com/p/New/' };
+  const saved: any[] = [];
+  const service = new InstagramService({ discoveredLinks: async () => [known], captureLinks: async () => undefined,
+    pendingMapping: async (ids: string[]) => ids.filter(id => id === 'New'),
+    saveProfile: async (profile: unknown) => saved.push(profile),
+    collection: () => ({ findOne: async () => progress,
+      updateOne: async (_query: unknown, update: any) => { progress = update.$set; } }),
+  } as any);
+  const page = { on: () => undefined, url: () => 'https://www.instagram.com/example/',
+    waitForTimeout: async () => undefined, mouse: { wheel: async () => undefined },
+    locator: () => ({ getByRole: () => ({ first: () => ({ count: async () => 0 }) }) }),
+    getByRole: () => ({ first: () => ({ isVisible: async () => false }) }),
+    evaluate: async (fn: any, args: any) => String(fn).includes('verificationForm') ? authSignals :
+      typeof args === 'number' ? assert.fail('a completed scan must restart at the top') :
+      typeof args === 'string' ? {} : String(fn).includes('script[type=')
+        ? [{ user: { ...user, media_count: 2 } }] : { links: [newcomer, known], bottom: true, loading: false, scrollY: 0 },
+  };
+  (service as any).withPage = async (_url: string, extract: any) => extract(page);
+  const result = await service.profile('example');
+  assert.equal(result.discoveredCount, 2);
+  assert.equal(result.discoveryComplete, true);
+  assert.deepEqual(result.discoveryBatch?.pendingShortcodes, ['New']);
+  assert.deepEqual(progress.seenShortcodes, ['Known', 'New']);
+  assert.equal(saved.length, 1);
 });

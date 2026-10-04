@@ -50,3 +50,25 @@ test('startup restores the metric schedule from the last dedicated reading', asy
   await service.onModuleDestroy();
   assert.deepEqual(updates, [{ next_run_at: '2026-10-02T15:30:00.000Z' }]);
 });
+
+test('hourly scheduling revisits profiles even after discovery was marked complete', async () => {
+  const queued: string[] = [];
+  const registrations = {
+    find: () => ({ sort: () => ({ limit: () => ({ lean: async () => [{
+      _id: 'instagram:example', username: 'example', next_run_at: '2026-10-01T00:00:00.000Z',
+    }] }) }) }),
+    updateOne: async () => undefined,
+  };
+  const database = {
+    models: { registrations, metrics: { findOne: () => ({ sort: () => ({ lean: async () => ({
+      capturedAt: new Date().toISOString(),
+    }) }) }) } },
+    collection: (name: string) => name === 'profiles'
+      ? { findOne: async () => ({ discoveryComplete: true }) }
+      : { findOne: async () => ({ _id: 'feed' }), find: () => ({ sort: () => ({ limit: () => ({ toArray: async () => [] }) }) }) },
+  };
+  const service = new MongoMonitoringService(database as any,
+    { enqueue: async (kind: string) => { queued.push(kind); } } as any);
+  await service.schedule();
+  assert.deepEqual(queued, ['profile']);
+});

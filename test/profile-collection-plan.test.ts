@@ -93,6 +93,18 @@ test('mapped posts are skipped until their timeline snapshot changes, even after
   assert.deepEqual(nextProfilePublication(links, [done], true), { kind: 'post', target: 'next' });
 });
 
+test('a finalized post with a changed preview metric is scheduled for media refresh', () => {
+  const link = { shortcode: 'changed', type: 'post' as const, url: 'https://www.instagram.com/p/changed/' };
+  const post = { shortcode: 'changed', type: 'post' as const, collectionFinalizedAt: '2026-10-04T07:06:54Z',
+    lastSeen: '2026-10-04T07:38:00Z',
+    media: { imageUrl: 'https://cdn.example/changed.jpg', metrics: { commentCount: 31, repostCount: null } },
+    preview: { metrics: { commentCount: 31, repostCount: 1 } },
+    coverage: { comments: { status: 'complete' as const, collected: 30 }, replies: { status: 'complete' as const } },
+    collectedCommentCount: 30 };
+  assert.deepEqual(nextProfilePublication([link], [post]), { kind: 'post', target: 'changed' });
+  assert.equal(nextProfilePublication([link], [{ ...post, collectionFinalizedAt: '2026-10-04T07:39:00Z' }]), null);
+});
+
 test('snapshot comparison ignores rotating image URLs and detects actual profile metrics changes', () => {
   const previous = { imageUrl: 'https://cdn.example/old', caption: 'texto', publishedAt: '2026-10-01',
     metrics: { likeCount: 10, commentCount: 2 } } as any;
