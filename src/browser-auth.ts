@@ -1,9 +1,11 @@
 import type { BrowserContext, Page } from 'playwright';
 import { detectChallenge, type ChallengeKind } from './challenge';
 import { AuthFailure } from './auth-errors';
+import { retryAfterMs } from './collection-pacing';
 
 export type CaptchaHandler = (page: Page) => Promise<void>;
 export const INSTAGRAM_ORIGIN = 'https://www.instagram.com';
+export const pendingLoginPages = new WeakSet<Page>();
 
 export async function dismissOptionalPrompts(page: Page): Promise<void> {
   for (let i = 0; i < 2; i++) {
@@ -33,6 +35,8 @@ export async function pageAuthState(page: Page): Promise<{
       captchaFrame: Array.from(document.querySelectorAll('iframe')).some((frame) =>
         frame.getClientRects().length > 0 && /(?:google\.com|recaptcha\.net)\/recaptcha\/|hcaptcha\.com/i.test(frame.src)),
       loginForm: Array.from(document.querySelectorAll('input[type="password"]')).some((node) => node.getClientRects().length > 0),
+      verificationForm: Array.from(document.querySelectorAll('input[autocomplete="one-time-code"], input[name="verificationCode"], input[name="security_code"]'))
+        .some(node => node.getClientRects().length > 0),
     };
   });
   let signals: Awaited<ReturnType<typeof readSignals>> | undefined;
@@ -47,7 +51,7 @@ export async function pageAuthState(page: Page): Promise<{
   if (!signals) throw new AuthFailure('page_not_ready');
   const url = new URL(page.url());
   return {
-    challenge: detectChallenge(url.href, signals.text, signals.captchaFrame),
+    challenge: detectChallenge(url.href, signals.text, signals.captchaFrame) ?? (signals.verificationForm ? 'verification' : null),
     login: url.origin !== INSTAGRAM_ORIGIN || /\/accounts\/login(?:\/|$)/.test(url.pathname) || signals.loginForm,
     rejected: /password (?:was |is )?incorrect|incorrect password|senha (?:está )?incorreta|senha errada|invalid credentials|couldn't find an account|não encontramos.*conta/i.test(signals.text),
   };
@@ -75,6 +79,12 @@ export async function loginWithPassword(context: BrowserContext, credentials: { 
   onFailure?: (page: Page, stage: string) => Promise<void>): Promise<void> {
   const page = await context.newPage();
   let stage = 'navigation';
+  let keepPage = false;
+  let rateLimit: AuthFailure | undefined;
+  page.on('response', response => {
+    if (new URL(response.url()).origin === INSTAGRAM_ORIGIN && response.status() === 429)
+      rateLimit = new AuthFailure('instagram_rate_limited', undefined, false, retryAfterMs(response.headers()['retry-after']));
+  });
   try {
     const response = await page.goto(`${INSTAGRAM_ORIGIN}/accounts/login/`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
     if (response?.status() === 429) throw new AuthFailure('instagram_rate_limited');
@@ -108,6 +118,7 @@ export async function loginWithPassword(context: BrowserContext, credentials: { 
       let completed = false;
       for (let step = 0; step < 45; step++) {
         await page.waitForTimeout(1000);
+        if (rateLimit) throw rateLimit;
         try {
           await resolvePageChallenge(page, solve);
           const state = await pageAuthState(page);
@@ -115,7 +126,12 @@ export async function loginWithPassword(context: BrowserContext, credentials: { 
           if (!state.login && !state.challenge && await hasSession(context)) { completed = true; break; }
         } catch (error) { if (!navigationChanged(error)) throw error; }
       }
-      if (!completed) throw new AuthFailure('login_timeout');
+      if (!completed) {
+        const state = await pageAuthState(page);
+        if (!state.login && !(await hasSession(context)))
+          throw new AuthFailure('login_confirmation_pending', 'verification', true);
+        throw new AuthFailure('login_timeout');
+      }
     }
     // Validate against Instagram, rather than accepting just the presence of a cookie.
     stage = 'verification';
@@ -126,10 +142,12 @@ export async function loginWithPassword(context: BrowserContext, credentials: { 
     }
     await dismissOptionalPrompts(page);
   } catch (error) {
+    keepPage = error instanceof AuthFailure && !!error.challenge;
+    if (keepPage) pendingLoginPages.add(page);
     await onFailure?.(page, stage).catch(() => undefined);
     if (error instanceof AuthFailure) throw error;
     throw new AuthFailure(`login_${stage}_unavailable`);
   } finally {
-    await page.close().catch(() => undefined);
+    if (!keepPage) await page.close().catch(() => undefined);
   }
 }

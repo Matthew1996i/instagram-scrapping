@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { relative, isAbsolute } from 'node:path';
 import { configuredLogins, LoginRotation } from '../src/instagram-logins';
 import { InstagramService } from '../src/instagram.service';
 
@@ -13,6 +14,8 @@ test('comma-separated credentials are paired and sessions remain isolated', () =
   assert.equal(options[0].sessionFile, '/tmp/test-login.json');
   assert.notEqual(options[1].sessionFile, options[0].sessionFile);
   assert.notEqual(options[1].profileDir, options[0].profileDir);
+  const child = relative(options[0].profileDir, options[1].profileDir);
+  assert.ok(child && !child.startsWith('..') && !isAbsolute(child), 'additional accounts must remain inside the mounted volume');
   assert.equal(options[1].sessionFile.includes('second@'), false);
 });
 

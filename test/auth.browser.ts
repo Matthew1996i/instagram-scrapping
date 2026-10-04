@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 import { hasSession, loginWithPassword } from '../src/browser-auth';
 import { solveLocalCaptcha } from '../src/local-captcha';
+import { waitForManualLogin } from '../src/manual-login';
 
 async function browserFixture(t: TestContext, reject = false) {
   const browser = await chromium.launch({ headless: true });
@@ -29,6 +30,55 @@ test('browser rejects incorrect credentials without returning the password', asy
   const context = await browserFixture(t, true);
   await assert.rejects(loginWithPassword(context, { email: 'fixture@example.invalid', password: 'never-display' }, async () => undefined), { message: 'credentials_rejected' });
   assert.equal(await hasSession(context), false);
+});
+
+test('a verification form is retained for manual recovery without a second password submission', async t => {
+  const browser = await chromium.launch({ headless: true });
+  t.after(() => browser.close());
+  const context = await browser.newContext();
+  let submissions = 0;
+  await context.route('**/*', async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/accounts/verify/') submissions++;
+    await route.fulfill({ contentType: 'text/html', body: path === '/accounts/login/'
+      ? '<input name="email"><input name="pass" type="password"><button onclick="location.href=\'/accounts/verify/\'">Log In</button>'
+      : path === '/accounts/verify/'
+        ? '<input autocomplete="one-time-code"><button onclick="document.cookie=\'sessionid=fixture; path=/; Secure\';location.href=\'/\'">Confirm</button>'
+        : '<h1>Home</h1>' });
+  });
+  await assert.rejects(loginWithPassword(context, { email: 'fixture', password: 'fixture' }, async () => undefined),
+    { message: 'identity_verification_required' });
+  assert.equal(context.pages().length, 1);
+  const waiting = waitForManualLogin(context, new AbortController().signal, 5000, 20);
+  await context.pages()[0].getByRole('button', { name: 'Confirm' }).click();
+  await waiting;
+  assert.equal(submissions, 1);
+  assert.equal(await hasSession(context), true);
+});
+
+test('manual recovery checks the final session identity and does not accept a different account', async t => {
+  const context = await browserFixture(t);
+  await context.addCookies([{ name: 'sessionid', value: 'fixture', domain: '.instagram.com', path: '/', secure: true },
+    { name: 'ds_user_id', value: 'different-user', domain: '.instagram.com', path: '/', secure: true }]);
+  await context.unroute('**/*');
+  await context.route('**/*', route => route.fulfill({ contentType: 'text/html',
+    body: new URL(route.request().url()).pathname === '/accounts/login/'
+      ? '<script>location.href="/"</script>' : '<h1>Home</h1>' }));
+  await assert.rejects(waitForManualLogin(context, new AbortController().signal, 2000, 20, 'original-user'),
+    { message: 'manual_login_wrong_account' });
+});
+
+test('a 429 from the login submission is not misreported as a login timeout', async t => {
+  const context = await browserFixture(t);
+  await context.unroute('**/*');
+  await context.route('**/*', route => {
+    if (new URL(route.request().url()).pathname === '/login-submit')
+      return route.fulfill({ status: 429, headers: { 'retry-after': '120' }, body: 'limited' });
+    return route.fulfill({ contentType: 'text/html', body:
+      '<input name="email"><input name="pass" type="password"><button onclick="fetch(\'/login-submit\')">Log In</button>' });
+  });
+  await assert.rejects(loginWithPassword(context, { email: 'fixture', password: 'fixture' }, async () => undefined),
+    (error: any) => error.code === 'instagram_rate_limited' && error.retryAfterMs === 120000);
 });
 
 test('relogin opens the credential form from a remembered-account screen', async (t) => {

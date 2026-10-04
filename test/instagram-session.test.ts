@@ -77,7 +77,7 @@ async function fixture(t: TestContext, initialCookie = false) {
   const session = new InstagramSession(options, runtime);
   t.after(() => session.close());
   return {
-    session, runtime, options, contexts,
+    session, runtime, options, contexts, context,
     count: () => ({ loginCount, launches, pageCount, navigationCount, maxConcurrentLogins, solved }),
     expire: () => { cookie = false; },
     redirect: () => { redirect = true; },
@@ -88,6 +88,116 @@ async function fixture(t: TestContext, initialCookie = false) {
 }
 
 const read = (session: InstagramSession) => session.run('https://www.instagram.com/', async () => 'collected');
+
+test('Tor fallback changes only the limited login, persists across restart and keeps cooldown', async t => {
+  const f = await fixture(t, true);
+  const proxies: unknown[] = [];
+  const options = { ...f.options, tor: { mode: 'fallback' as const,
+    proxyServer: 'http://localhost:9080', controlUrl: 'http://localhost:9081', tokenFile: 'unused' } };
+  let verified = 0;
+  const runtime = { ...f.runtime, launch: async (_headless: boolean, _directory: string, proxy: unknown) => {
+    proxies.push(proxy); return f.runtime.launch();
+  }, verifyTorBrowser: async () => { verified++; } };
+  const session = new InstagramSession(options, runtime);
+  t.after(() => session.close());
+  await read(session);
+  assert.equal(proxies[0], undefined);
+  assert.equal(verified, 0);
+  await assert.rejects(session.run('https://www.instagram.com/', async () => {
+    throw new AuthFailure('instagram_rate_limited', undefined, false, 7_200_000);
+  }));
+  const deadline = session.status().nextRetryAt;
+  assert.equal(await session.enableTorFallback(), true);
+  assert.equal(await session.enableTorFallback(), false);
+  assert.equal(session.status().nextRetryAt, deadline);
+  assert.equal(f.session.status().transport, 'direct');
+  const restarted = new InstagramSession(options, runtime);
+  t.after(() => restarted.close());
+  assert.equal((await restarted.readStatus()).transport, 'tor');
+  await assert.rejects(read(restarted));
+  assert.equal(proxies.length, 1, 'cooldown forbids a new browser even with Tor selected');
+  f.advance(7_200_001);
+  await read(restarted);
+  assert.deepEqual(proxies[1], { server: 'http://localhost:9080' });
+  assert.equal(verified, 1);
+});
+
+test('unverified Tor never reaches Instagram or falls back to direct', async t => {
+  const f = await fixture(t, true);
+  const proxies: unknown[] = [];
+  const session = new InstagramSession({ ...f.options, tor: { mode: 'always',
+    proxyServer: 'http://localhost:9080', controlUrl: 'http://localhost:9081', tokenFile: 'unused' } },
+  { ...f.runtime, launch: async (_h, _d, proxy) => { proxies.push(proxy); return f.runtime.launch(); },
+    verifyTorBrowser: async () => { throw new Error('tor_browser_route_unverified'); } });
+  t.after(() => session.close());
+  await assert.rejects(read(session));
+  assert.deepEqual(proxies, [{ server: 'http://localhost:9080' }]);
+  assert.equal(f.count().navigationCount, 0);
+});
+
+test('persistent browser state wins over a snapshot except during explicit import', async t => {
+  const f = await fixture(t, true);
+  await writeFile(f.options.sessionFile, JSON.stringify({ cookies: [], origins: [] }));
+  let imports = 0;
+  (f.context as any).setStorageState = async () => { imports++; };
+  const session = new InstagramSession(f.options, { ...f.runtime, launch: async () => ({
+    contexts: () => [f.context], isConnected: () => true, close: async () => undefined,
+  }) as unknown as Browser });
+  t.after(() => session.close());
+  await read(session);
+  assert.equal(imports, 0, 'opening a valid persistent session must not erase its newer state');
+  await session.reload();
+  await read(session);
+  assert.equal(imports, 1, 'explicit reload imports the operator-provided snapshot');
+});
+
+test('manual login is deduplicated, holds its account and saves only after confirmation', async t => {
+  const f = await fixture(t, true);
+  let release!: () => void, started!: () => void;
+  const entered = new Promise<void>(resolve => { started = resolve; });
+  const waiting = new Promise<void>(resolve => { release = resolve; });
+  let count = 0;
+  const session = new InstagramSession(f.options, { ...f.runtime, manualLogin: async () => {
+    count++; started(); await waiting;
+  } });
+  t.after(() => session.close());
+  await session.beginManualLogin(); await entered;
+  assert.equal(session.status().state, 'authenticating');
+  await session.beginManualLogin();
+  assert.equal(count, 1);
+  await assert.rejects(readFile(f.options.sessionFile), { code: 'ENOENT' });
+  release();
+  for (let i = 0; i < 100 && session.status().manualLogin?.state !== 'completed'; i++)
+    await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(session.status().manualLogin?.state, 'completed');
+  assert.equal(session.status().state, 'authenticated');
+  assert.ok((await readFile(f.options.sessionFile, 'utf8')).includes('sessionid'));
+  assert.equal(f.count().loginCount, 0);
+});
+
+test('manual recovery cannot bypass rate limiting', async t => {
+  const f = await fixture(t, true);
+  await assert.rejects(f.session.run('https://www.instagram.com/', async () => {
+    throw new AuthFailure('instagram_rate_limited');
+  }));
+  const before = f.session.status().nextRetryAt;
+  await assert.rejects(f.session.beginManualLogin(), reason('instagram_rate_limited'));
+  assert.equal(f.session.status().nextRetryAt, before);
+});
+
+test('a shared cooldown refusal during recovery never becomes a permanent local authentication block', async t => {
+  const f = await fixture(t, true);
+  f.session.setRequestGate({ check() {}, run: async () => {
+    throw new HttpException({ reason: 'instagram_rate_limited' }, 503);
+  } } as any);
+  await f.session.beginManualLogin();
+  for (let i = 0; i < 100 && f.session.status().manualLogin?.state !== 'failed'; i++)
+    await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(f.session.status().manualLogin?.reason, 'instagram_rate_limited');
+  assert.notEqual(f.session.status().state, 'blocked');
+  assert.equal(f.count().launches, 0);
+  assert.equal(f.session.status().attempts, 0);
+});
 
 test('profile discovery resumes on its retained page and closes it when complete', async t => {
   const f = await fixture(t, true);

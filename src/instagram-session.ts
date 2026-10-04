@@ -16,6 +16,9 @@ import { logger } from './logging';
 import type { RequestGate } from './login-request-gate';
 import { bindPacing, CollectionPacer, pace, retryAfterMs } from './collection-pacing';
 import { ProfileTurnQueue } from './profile-turn-queue';
+import { migrateBrowserProfile } from './browser-profile-storage';
+import { waitForManualLogin } from './manual-login';
+import { verifyTorBrowser, type TorOptions } from './tor-egress';
 
 export function sessionOptions(env: NodeJS.ProcessEnv = process.env) {
   return {
@@ -34,7 +37,7 @@ export function sessionOptions(env: NodeJS.ProcessEnv = process.env) {
 }
 
 type Proxy = { server: string };
-type Options = ReturnType<typeof sessionOptions> & { seedSessionFile?: string; account?: string; proxy?: Proxy };
+type Options = ReturnType<typeof sessionOptions> & { seedSessionFile?: string; legacyProfileDir?: string; account?: string; proxy?: Proxy; tor?: TorOptions };
 type FailureState = {
   failures: number; reason: string | null; blocked: boolean; nextRetryAt: string | null;
   rateLimitFailures: number;
@@ -57,6 +60,8 @@ const defaultRuntime = {
   inspect: pageAuthState,
   resolveChallenge: resolvePageChallenge,
   solve: solveLocalCaptcha,
+  manualLogin: waitForManualLogin,
+  verifyTorBrowser,
   now: () => Date.now(),
   sleep: (ms: number) => new Promise<void>((done) => setTimeout(done, ms)),
 };
@@ -78,6 +83,10 @@ export class InstagramSession {
   private state: 'uninitialized' | 'authenticating' | 'authenticated' | 'cooldown' | 'blocked' | 'closed' = 'uninitialized';
   private readonly pacer: CollectionPacer;
   private verifiedAt: number | null = null;
+  private importSavedState = false;
+  private useTor = false;
+  private manualLogin?: { state: 'queued' | 'waiting' | 'completed' | 'failed'; expiresAt: string | null; reason: string | null };
+  private manualAbort?: AbortController;
   private readonly runtime: typeof defaultRuntime;
   private readonly stateFile: string;
   private readonly log;
@@ -88,10 +97,14 @@ export class InstagramSession {
     this.log = logger().child({component:'authentication',account: options.account ?? 'default'});
     this.pacer = sharedPacer ?? new CollectionPacer(options.delayMs, this.runtime.now, this.runtime.sleep);
     this.stateFile = `${options.sessionFile}.status.json`;
+    this.useTor = options.tor?.mode === 'always';
   }
 
   private requestGate?: RequestGate;
   setRequestGate(gate: RequestGate) { this.requestGate = gate; }
+  private get proxy(): Proxy | undefined {
+    return this.useTor && this.options.tor ? { server: this.options.tor.proxyServer } : this.options.proxy;
+  }
 
   private api(http: APIRequestContext, priority: 'metrics' | 'collection') {
     const api = new InstagramHttp(http, () => this.pacer.wait(() => this.assertAllowed(), this.options.httpDelayMs),
@@ -103,7 +116,9 @@ export class InstagramSession {
   status() {
     return {
       filePresent: existsSync(this.options.sessionFile), file: this.options.sessionFile,
-      state: this.state, credentialsConfigured: !!(this.options.email && this.options.password),
+      transport: this.useTor ? 'tor' : 'direct',
+      state: this.manualLogin?.state === 'queued' || this.manualLogin?.state === 'waiting' ? 'authenticating' : this.state,
+      manualLogin: this.manualLogin ?? null, credentialsConfigured: !!(this.options.email && this.options.password),
       captchaSolver: this.options.audioUrl ? 'local-audio' : 'checkbox-only',
       attempts: this.failure.failures, nextRetryAt: this.failure.nextRetryAt,
       lastError: this.failure.reason, challenge: this.failure.challenge,
@@ -143,6 +158,15 @@ export class InstagramSession {
   }
 
   private async restoreFailure(): Promise<void> {
+    if (this.options.tor?.mode === 'fallback') {
+      try {
+        const route = JSON.parse(await readFile(`${this.options.sessionFile}.transport.json`, 'utf8'));
+        if (route.transport !== 'tor') throw new Error('invalid transport');
+        this.useTor = true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new AuthFailure('transport_state_unreadable', undefined, true);
+      }
+    }
     try {
       const data = JSON.parse(await readFile(this.stateFile, 'utf8')) as FailureState;
       if (!Number.isSafeInteger(data.failures) || data.failures < 0 || typeof data.blocked !== 'boolean' ||
@@ -238,15 +262,23 @@ export class InstagramSession {
     this.context = undefined;
     this.retainedPages.clear();
     try {
-      this.browser = await this.runtime.launch(this.options.headless, this.options.profileDir, this.options.proxy);
+      await migrateBrowserProfile(this.options.profileDir, this.options.legacyProfileDir);
+      this.browser = await this.runtime.launch(this.options.headless, this.options.profileDir, this.proxy);
       const storageState = await this.savedStorage();
       this.context = this.browser.contexts?.()[0];
       if (this.context) {
-        if (storageState) await this.context.setStorageState(storageState);
+        // A running persistent profile may be newer than the last exported snapshot.
+        if (storageState && (this.importSavedState || !(await hasSession(this.context))))
+          await this.context.setStorageState(storageState);
       } else {
-        this.context = await this.browser.newContext({ storageState, locale: 'en-US', proxy: this.options.proxy });
+        this.context = await this.browser.newContext({ storageState, locale: 'en-US', proxy: this.proxy });
       }
       this.context.setDefaultTimeout(15_000);
+      if (this.useTor) {
+        await this.runtime.verifyTorBrowser(this.context);
+        this.log.info({ event: 'tor_browser_verified' }, 'tor_browser_verified');
+      }
+      this.importSavedState = false;
       return this.context;
     } catch (error) {
       await this.browser?.close().catch(() => undefined);
@@ -287,7 +319,7 @@ export class InstagramSession {
 
   private async accept(context: Pick<BrowserContext, 'storageState'>): Promise<void> {
     try {
-      await this.writeJson(this.options.sessionFile, await context.storageState());
+      await this.writeJson(this.options.sessionFile, await context.storageState({ indexedDB: true }));
       // An in-flight collection may finish after the independent metrics request hit a limit.
       // Keep the account cooldown until its deadline in that case.
       if (this.failure.reason === 'instagram_rate_limited' && this.failure.nextRetryAt &&
@@ -312,7 +344,7 @@ export class InstagramSession {
       ['.instagram.com', 'instagram.com', 'www.instagram.com'].includes(cookie.domain) &&
       (cookie.expires === -1 || cookie.expires * 1000 > this.runtime.now()));
     if (!valid) return this.runApi(extract, 'metrics');
-    const http = await this.runtime.http(storage!, this.options.proxy);
+    const http = await this.runtime.http(storage!, this.proxy);
     let expired = false;
     try {
       const api = this.api(http, 'metrics');
@@ -349,7 +381,7 @@ export class InstagramSession {
               storage = await browser.storageState();
               refreshed = true;
             }
-            this.http = await this.runtime.http(storage!, this.options.proxy);
+            this.http = await this.runtime.http(storage!, this.proxy);
           }
           const http = this.http;
           try {
@@ -417,7 +449,7 @@ export class InstagramSession {
         try {
           observe?.(page);
           await pace(page);
-          let response = reused ? null : await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+          let response = reused ? null : await page.goto(url, { waitUntil: 'domcontentloaded', timeout: this.useTor ? 45_000 : 30_000 });
           if (!reused) await page.waitForLoadState('load', { timeout: 8000 }).catch(() => undefined);
           const state = await this.runtime.inspect(page);
           if (state.challenge) {
@@ -492,8 +524,69 @@ export class InstagramSession {
     this.validateOnMaintain = false;
   }
 
+  async beginManualLogin() {
+    await this.loadFailure();
+    // Human recovery must not bypass an Instagram cooldown.
+    this.requestGate?.check?.();
+    if (this.failure.reason === 'instagram_rate_limited') this.assertAllowed();
+    if (this.manualLogin?.state === 'queued' || this.manualLogin?.state === 'waiting') return this.status();
+    if (this.closing) throw new ServiceUnavailableException('Instagram session is shutting down');
+    const controller = new AbortController();
+    this.manualAbort = controller;
+    this.manualLogin = { state: 'queued', expiresAt: null, reason: null };
+    void this.enqueue(async () => {
+      this.requestGate?.check?.();
+      const recover = async () => {
+        const context = await this.getContext();
+        this.manualLogin = { state: 'waiting', expiresAt: new Date(Date.now() + 600_000).toISOString(), reason: null };
+        this.log.info({ event: 'manual_login_waiting' }, 'manual_login_waiting');
+        const storage = await this.savedStorage();
+        const user = storage?.cookies.find(cookie => cookie.name === 'ds_user_id')?.value;
+        try { await this.runtime.manualLogin(context, controller.signal, 600_000, 1000, user); }
+        catch (error) {
+          // Do not leave a different account attached to this persistent profile.
+          if (error instanceof AuthFailure && error.code === 'manual_login_wrong_account' && storage)
+            await context.setStorageState(storage);
+          throw error;
+        }
+        await this.accept(context);
+      };
+      if (this.requestGate) await this.requestGate.run('metrics', recover, false);
+      else await recover();
+      this.manualLogin = { state: 'completed', expiresAt: null, reason: null };
+      this.log.info({ event: 'manual_login_completed' }, 'manual_login_completed');
+    }, '', 'metrics').catch(async error => {
+      if (error instanceof HttpException) {
+        const body = error.getResponse();
+        const reason = typeof body === 'object' && body && 'reason' in body &&
+          typeof body.reason === 'string' && /^[a-z_]+$/.test(body.reason) ? body.reason : 'manual_login_deferred';
+        this.manualLogin = { state: 'failed', expiresAt: null, reason };
+        this.log.warn({ event: 'manual_login_deferred', reason }, 'manual_login_deferred');
+        return;
+      }
+      const reason = error instanceof AuthFailure ? error.code : 'manual_login_unavailable';
+      this.manualLogin = { state: 'failed', expiresAt: null, reason };
+      // Stop automatic credential submissions until explicit recovery is requested.
+      if (!this.closing) await this.fail(error instanceof AuthFailure && error.code === 'instagram_rate_limited'
+        ? error : new AuthFailure(reason, 'verification', true)).catch(() => undefined);
+    }).finally(() => { if (this.manualAbort === controller) this.manualAbort = undefined; });
+    return this.status();
+  }
+
   // Called after an actual limited request, with that login's gate closed to new work.
   // Preserve the successful cookie snapshot and all account cooldowns.
+  async enableTorFallback(): Promise<boolean> {
+    await this.loadFailure();
+    if (!this.options.tor || this.useTor) return false;
+    await this.writeJson(`${this.options.sessionFile}.transport.json`, {
+      transport: 'tor', reason: 'instagram_rate_limited', activatedAt: new Date(this.runtime.now()).toISOString(),
+    });
+    this.useTor = true;
+    await this.resetTransport();
+    this.log.warn({ event: 'tor_fallback_activated', reason: 'instagram_rate_limited' }, 'tor_fallback_activated');
+    return true;
+  }
+
   async resetTransport() {
     await this.http?.dispose().catch(() => undefined);
     this.http = undefined;
@@ -511,6 +604,7 @@ export class InstagramSession {
       await this.http?.dispose(); this.http = undefined;
       await this.browser?.close();
       this.browser = undefined; this.context = undefined;
+      this.importSavedState = true;
       this.retainedPages.clear();
       await this.writeJson(this.stateFile, emptyFailure());
       this.failure = emptyFailure(); this.loaded = true;
@@ -522,6 +616,7 @@ export class InstagramSession {
 
   async close(): Promise<void> {
     this.closing = true;
+    this.manualAbort?.abort();
     await this.http?.dispose().catch(() => undefined);
     this.http = undefined;
     await this.browser?.close().catch(() => undefined);

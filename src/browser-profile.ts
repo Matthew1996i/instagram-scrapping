@@ -1,6 +1,9 @@
 import type { Page } from 'playwright';
 import { embeddedMediaData, ContentUnavailable } from './instagram-content';
 import { profileCounts, profileDetails } from './social-graph';
+import { pageAuthState } from './browser-auth';
+import { AuthFailure, SessionExpired } from './auth-errors';
+import { retryAfterMs } from './collection-pacing';
 
 // Hydration/GraphQL envelopes change; only accept the requested user's exact integer counts.
 export function browserProfileUser(payload: unknown, username: string): Record<string, any> | null {
@@ -35,6 +38,7 @@ export function exactDisplayedCount(text: string | null | undefined): number | n
 export class BrowserProfileCapture {
   private readonly pending = new Set<Promise<void>>();
   private user: Record<string, any> = {};
+  private rateLimit?: AuthFailure;
   constructor(private readonly username: string) {}
   ingest(payload: unknown) {
     const user = browserProfileUser(payload, this.username);
@@ -46,12 +50,32 @@ export class BrowserProfileCapture {
   observe(page: Page) {
     page.on('response', response => {
       const url = new URL(response.url());
+      if (url.hostname === 'www.instagram.com' && response.status() === 429)
+        this.rateLimit = new AuthFailure('instagram_rate_limited', undefined, false, retryAfterMs(response.headers()['retry-after']));
       if (url.hostname !== 'www.instagram.com' || !/graphql|\/api\/v1\//.test(url.pathname) ||
           !response.headers()['content-type']?.includes('json')) return;
       const task = response.json().then(data => { this.ingest(data); }).catch(() => undefined);
       this.pending.add(task);
       void task.finally(() => this.pending.delete(task));
     });
+  }
+  async readWhenReady(page: Page, timeoutMs = 20_000, pollMs = 500) {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      if (this.rateLimit) throw this.rateLimit;
+      const state = await pageAuthState(page);
+      if (state.challenge) throw new AuthFailure('challenge_during_collection', state.challenge);
+      if (state.login) throw new SessionExpired();
+      try {
+        const result = await this.read(page);
+        if (this.rateLimit) throw this.rateLimit;
+        return result;
+      } catch (error) {
+        if (!(error instanceof ContentUnavailable) || error.reason !== 'browser_profile_counts_not_exposed' || Date.now() >= deadline)
+          throw error;
+      }
+      await page.waitForTimeout(Math.min(pollMs, Math.max(0, deadline - Date.now())));
+    }
   }
   async read(page: Page) {
     await Promise.all([...this.pending]);

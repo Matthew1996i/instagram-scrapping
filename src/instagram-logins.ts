@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { extname } from 'node:path';
+import { extname, join } from 'node:path';
 import { authException } from './auth-errors';
 import { sessionOptions } from './instagram-session';
 import { torOptions } from './tor-egress';
@@ -17,13 +17,14 @@ export function configuredLogins(env: NodeJS.ProcessEnv = process.env) {
   const primary = sessionOptions({ ...env, EMAIL: emails[0], SENHA: passwords[0] });
   return emails.map((email, index) => {
     const tor = torOptions(index + 1, env);
-    const transport = { tor, proxy: tor ? { server: tor.proxyServer } : undefined };
+    const transport = { tor, proxy: tor?.mode === 'always' ? { server: tor.proxyServer } : undefined };
     if (!index) return { ...primary, ...transport };
     const suffix = createHash('sha256').update(email.toLowerCase()).digest('hex').slice(0, 16);
     const extension = extname(primary.sessionFile);
     const stem = extension ? primary.sessionFile.slice(0, -extension.length) : primary.sessionFile;
     return { ...primary, ...transport, email, password: passwords[index],
-      sessionFile: `${stem}.login-${suffix}.json`, profileDir: `${primary.profileDir}-login-${suffix}` };
+      sessionFile: `${stem}.login-${suffix}.json`, profileDir: join(primary.profileDir, 'accounts', suffix),
+      legacyProfileDir: `${primary.profileDir}-login-${suffix}` };
   });
 }
 

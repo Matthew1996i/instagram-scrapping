@@ -4,7 +4,32 @@ import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { configuredLogins } from '../src/instagram-logins';
-import { TorEgress, torOptions } from '../src/tor-egress';
+import { TorEgress, torOptions, verifyTorBrowser } from '../src/tor-egress';
+
+test('fallback is available to every login but all start without a proxy', () => {
+  const logins = configuredLogins({ EMAIL: 'a,b,c', SENHA: 'a,b,c', TOR_ENABLED: 'true' });
+  assert.equal(logins.length, 3);
+  for (const login of logins) {
+    assert.equal(login.tor?.mode, 'fallback');
+    assert.equal(login.proxy, undefined);
+  }
+  assert.throws(() => torOptions(1, { TOR_ENABLED: 'yes' }));
+  assert.throws(() => torOptions(1, { TOR_ENABLED: 'true', TOR_MODE: 'unknown' }));
+});
+
+test('browser route verification fails closed and closes its diagnostic page', async () => {
+  for (const isTor of [true, false]) {
+    let closed = false;
+    const context = { newPage: async () => ({
+      goto: async () => ({ ok: () => true }),
+      locator: () => ({ innerText: async () => JSON.stringify({ IsTor: isTor }) }),
+      close: async () => { closed = true; },
+    }) };
+    if (isTor) await verifyTorBrowser(context as any);
+    else await assert.rejects(verifyTorBrowser(context as any), /tor_browser_route_unverified/);
+    assert.equal(closed, true);
+  }
+});
 
 test('Tor is opt-in for exactly one configured login and rejects invalid configuration', () => {
   const env = { EMAIL: 'first,second', SENHA: 'one,two', TOR_LOGIN_INDEX: '2' };

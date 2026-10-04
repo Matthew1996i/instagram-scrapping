@@ -51,10 +51,14 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
         if (options.tor) {
           const egress = new TorEgress(options.tor, index + 1);
           coordination.gate.setOnRateLimited(async () => {
+            if (await session.enableTorFallback()) return;
             await session.resetTransport();
             await egress.rotate();
           });
-          this.logger.log(`Instagram login ${index + 1}: Tor transport configured`);
+          // Upgrade already-limited accounts without clearing their saved deadline.
+          const shared = await coordination.gate.status();
+          if (shared.lastError === 'instagram_rate_limited') await session.enableTorFallback();
+          this.logger.log(`Instagram login ${index + 1}: Tor ${options.tor.mode} configured`);
         }
         this.logins.push({ session, coordination });
         if (!index) this.coordination = coordination;
@@ -169,7 +173,7 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
         }, previous.scrollY);
         await page.waitForTimeout(900);
       }
-      const { user, counts, details: capturedDetails } = await capture.read(page);
+      const { user, counts, details: capturedDetails } = await capture.readWhenReady(page);
       const displayedDetails = await browserProfileDetails(page, username);
       const details = { ...capturedDetails, imageUrl: null as string | null, ...displayedDetails };
       for (const payload of await embeddedMediaData(page))
@@ -233,8 +237,7 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
     const username = validateUsername(rawUsername);
     const capture = new BrowserProfileCapture(username);
     return this.withPage(`https://www.instagram.com/${username}/`, async page => {
-      await page.waitForTimeout(1500);
-      const { user, counts } = await capture.read(page);
+      const { user, counts } = await capture.readWhenReady(page);
       return { username, capturedAt: new Date().toISOString(), ...counts,
         posts: user.media_count ?? object(user.edge_owner_to_timeline_media).count ?? null };
     }, page => capture.observe(page), undefined, 'metrics').then(async metric => {
@@ -637,7 +640,8 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
       const local = await login.session.readStatus();
       const shared = await login.coordination.gate.status();
       const authenticationBlocked = local.state === 'blocked' && local.lastError !== 'instagram_rate_limited';
-      const useShared = !authenticationBlocked && (shared.state !== 'ready' || local.lastError === 'instagram_rate_limited');
+      const useShared = local.state !== 'authenticating' && !authenticationBlocked &&
+        (shared.state !== 'ready' || local.lastError === 'instagram_rate_limited');
       const status = { ...local, id: `login-${index + 1}`, ...(useShared ? {
         state: shared.state === 'ready' ? 'uninitialized' : shared.state,
         nextRetryAt: shared.nextRetryAt, lastError: shared.lastError } : {}), sharedLogin: shared };
@@ -669,6 +673,12 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
     await session.reload();
     await session.maintain();
     return this.readSessionStatus();
+  }
+
+  async beginManualLogin(index = 1) {
+    if (!Number.isSafeInteger(index) || index < 1 || index > Math.max(1, this.logins.length))
+      throw new BadRequestException('Invalid login index');
+    return (this.logins[index - 1]?.session ?? this.session).beginManualLogin();
   }
 
   async onModuleDestroy(): Promise<void> {

@@ -9,6 +9,7 @@
     "dev": "node scripts/dev-api.cjs",
     "dev:local": "node scripts/dev-local.cjs api",
     "login": "tsx scripts/login.ts",
+    "login:remote": "node scripts/session-login.cjs",
     "test:tor-login": "tsx scripts/test-tor-login.ts",
     "test:browser-login": "tsx scripts/test-browser-login.ts",
     "test:browser-comments": "tsx scripts/test-browser-comments.ts",

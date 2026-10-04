@@ -2,11 +2,43 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { BrowserProfileCapture, browserProfileUser, exactDisplayedCount } from '../src/browser-profile';
 import { InstagramService } from '../src/instagram.service';
+import { ContentUnavailable } from '../src/instagram-content';
 
 const user = { username: 'example', follower_count: 334012, following_count: 138,
   media_count: 1379, full_name: 'Example', biography: 'Profile' };
+const authSignals = { text: '', captchaFrame: false, loginForm: false, verificationForm: false };
 const pageFor = (payload: unknown) => ({
-  on: () => undefined, waitForTimeout: async () => undefined, evaluate: async () => [payload],
+  url: () => 'https://www.instagram.com/example/',
+  on: () => undefined, waitForTimeout: async () => undefined,
+  evaluate: async (fn: any) => String(fn).includes('verificationForm') ? authSignals : [payload],
+});
+
+test('profile waits for delayed counters, but does not retry navigation or accept missing counts', async () => {
+  const capture = new BrowserProfileCapture('example');
+  const page = pageFor({ user });
+  const original = capture.read.bind(capture);
+  let reads = 0;
+  capture.read = async p => {
+    if (++reads < 3) throw new ContentUnavailable('browser_profile_counts_not_exposed');
+    return original(p);
+  };
+  const result = await capture.readWhenReady(page as any);
+  assert.equal(reads, 3);
+  assert.equal(result.counts.followers, 334012);
+  capture.read = async () => { throw new ContentUnavailable('browser_profile_counts_not_exposed'); };
+  await assert.rejects(capture.readWhenReady(page as any, 0), /browser_profile_counts_not_exposed/);
+});
+
+test('rate limiting during hydration aborts immediately with Retry-After', async () => {
+  const capture = new BrowserProfileCapture('example');
+  const page = pageFor({ user });
+  let listener: any;
+  page.on = ((_event: string, callback: any) => { listener = callback; }) as any;
+  capture.observe(page as any);
+  listener({ url: () => 'https://www.instagram.com/graphql/query', status: () => 429,
+    headers: () => ({ 'retry-after': '120' }) });
+  await assert.rejects(capture.readWhenReady(page as any), (error: any) =>
+    error.code === 'instagram_rate_limited' && error.retryAfterMs === 120_000);
 });
 
 test('browser profile finds exact counts in nested hydration and ignores the logged-in user', async () => {
@@ -86,6 +118,7 @@ test('profile scroll traverses known cards until the bottom without loading and 
     locator: () => ({ getByRole: () => ({ first: () => ({ count: async () => 0 }) }) }),
     getByRole: () => ({ first: () => ({ isVisible: async () => false }) }),
     evaluate: async (fn: any, args: any) => {
+      if (String(fn).includes('verificationForm')) return authSignals;
       if (typeof args === 'string') return {};
       if (String(fn).includes('script[type=')) return [{ user: { ...user, media_count: 2 } }];
       return { links: scrolls < 6 ? [known] : [known, { ...known, shortcode: 'New' }],
@@ -120,7 +153,7 @@ test('a pending discovery batch yields before scrolling and resumes only after i
     waitForTimeout: async () => undefined, mouse: { wheel: async () => { scrolls++; } },
     locator: () => ({ getByRole: () => ({ first: () => ({ count: async () => 0 }) }) }),
     getByRole: () => ({ first: () => ({ isVisible: async () => false }) }),
-    evaluate: async (fn: any, args: any) => typeof args === 'number' ? (restored.push(args), undefined)
+    evaluate: async (fn: any, args: any) => String(fn).includes('verificationForm') ? authSignals : typeof args === 'number' ? (restored.push(args), undefined)
       : typeof args === 'string' ? {} : String(fn).includes('script[type=')
       ? [{ user: { ...user, media_count: 2 } }] : { links, bottom: scrolls > 0, loading: false, scrollY: scrolls * 850 },
   };

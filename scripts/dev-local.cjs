@@ -11,6 +11,9 @@ const env = { ...process.env, ...config };
 if (mode === 'api') {
   // Allow a visible local collector without changing the saved production settings.
   if (process.env.HEADLESS !== undefined) env.HEADLESS = process.env.HEADLESS;
+  for (const key of ['TOR_ENABLED', 'TOR_MODE', 'TOR_LOGIN_INDEX', 'TOR_PROXY_URL', 'TOR_CONTROL_URL', 'TOR_TOKEN_FILE', 'COLLECTION_ENABLED']) {
+    if (process.env[key] !== undefined) env[key] = process.env[key];
+  }
   if (!config.MONGO_PASSWORD) throw new Error('Set MONGO_PASSWORD in .env');
   env.MONGODB_URI = `mongodb://instagram:${encodeURIComponent(config.MONGO_PASSWORD)}@127.0.0.1:27017/instagram?authSource=admin`;
   env.MONGODB_DATABASE = 'instagram';

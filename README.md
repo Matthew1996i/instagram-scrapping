@@ -175,6 +175,10 @@ de restrições do Instagram, inclusive restrições compartilhadas por IP.
 
 Se um login exigir confirmação no navegador, autentique somente essa conta:
 
+Na VPS, use a [recuperação pelo navegador remoto via SSH](docs/remote-login.md).
+Ela preserva o perfil da conta no servidor e salva a sessão após a confirmação.
+O fluxo abaixo continua disponível para importar uma sessão feita localmente:
+
 ```sh
 LOGIN_INDEX=2 npm run login
 ```
@@ -196,29 +200,48 @@ confirmar a recuperação desse login; a confirmação é recusada se houver out
 operação ativa ou restrição mais recente. Números abreviados como `334 mil` não
 são convertidos em métricas estimadas.
 
-### Tor opcional para diagnóstico
+### Tor como fallback após 429
 
-O transporte padrão é navegador direto. O serviço experimental é iniciado separadamente:
+A coleta começa pela conexão direta. Com `TOR_ENABLED=true` e `TOR_MODE=fallback`,
+o primeiro 429 ativa o Tor somente para o login afetado. A escolha é gravada em
+`<sessionFile>.transport.json` e sobrevive a reinícios. Contas com restrição 429
+já persistida também recebem o fallback ao iniciar. A troca não apaga `Retry-After`,
+cooldown, sessão ou checkpoint: a próxima tentativa ocorre no prazo permitido.
 
 ```sh
 docker compose -f compose.tor.yaml up -d --build
-TOR_LOGIN_INDEX=2 npm run dev:local
+TOR_ENABLED=true TOR_MODE=fallback npm run dev:local
 ```
 
-`TOR_LOGIN_INDEX` seleciona um único login. O navegador e o cliente HTTP de diagnóstico
-usam `TOR_PROXY_URL` (padrão `http://127.0.0.1:9080`). O controle autenticado usa
-`TOR_CONTROL_URL` (`http://127.0.0.1:9081`) e o segredo local em `TOR_TOKEN_FILE`
-(`./data/tor/gateway.token`, ignorado pelo Git). As portas Docker são publicadas apenas
-em localhost. O gateway é cliente Tor, não um relay de saída.
+O navegador confirma a própria saída Tor antes de acessar o Instagram. Falha do
+proxy ou da verificação suspende a tentativa, sem retornar silenciosamente à rede
+direta. Os contadores podem levar até 20 segundos para aparecer; só números exatos
+e uma sessão validada geram métricas. Falhas e mudanças de rota ficam nos logs.
 
-Um novo 429 persiste a pausa, encerra as conexões antigas e solicita `NEWNYM` uma vez.
-O controlador compara o IP observado em `check.torproject.org` antes/depois. IP igual,
-falha ou limite do controlador não contam como rotação bem-sucedida. Conexões a destinos
-diferentes podem usar circuitos diferentes; essa verificação não prova qual IP o Instagram viu.
-A pausa da conta não é removida pela troca. Logs ficam na API e no serviço Tor.
+`TOR_PROXY_URL` e `TOR_CONTROL_URL` usam, localmente, `http://127.0.0.1:9080` e
+`http://127.0.0.1:9081`. O segredo de controle fica em `TOR_TOKEN_FILE`
+(padrão `./data/tor/gateway.token`, ignorado pelo Git). Para a VPS:
 
-`LOGIN_INDEX=2 TOR_LOGIN_INDEX=2 npm run test:tor-login -- ipr.blefaroplastia`
-é um diagnóstico HTTP explícito, não o transporte das tarefas automáticas.
+```sh
+# data/tor deve pertencer ao usuário 1001, compartilhado pelo gateway e pela API.
+install -d -o 1001 -g 1001 -m 700 data/tor
+docker compose -p instagram-production -f compose.vps.yaml -f compose.tor.yaml \
+  -f compose.tor-production.yaml -f compose.auth.yaml up -d --build
+```
+
+O overlay usa o endereço interno `tor-gateway`, mantendo as portas publicadas
+somente em localhost. O gateway é cliente Tor, não relay de saída. Se outro 429
+ocorrer já usando Tor, o controlador solicita uma rotação uma vez, preservando a
+pausa. Rotação não garante IP diferente nem recuperação da conta.
+
+Diagnóstico explícito de uma leitura pelo Tor, sem gravar dados:
+
+```sh
+LOGIN_INDEX=1 TOR_PROBE_ONLY=true npx tsx scripts/test-tor-recovery.ts ipr.blefaroplastia
+```
+
+`TOR_LOGIN_INDEX=2 TOR_MODE=always` restringe o uso imediato a um login para
+diagnóstico. O modo automático de produção é `fallback`, para todos os logins.
 Testes do controlador: `python3 -m unittest discover -s tor-gateway -p 'test_*.py'`.
 
 ### Checkpoints do navegador e preservação de dados

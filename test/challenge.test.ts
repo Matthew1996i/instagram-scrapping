@@ -9,4 +9,7 @@ test('detects visible CAPTCHA and verification pages', () => {
   assert.equal(detectChallenge('https://www.instagram.com/', 'Confirm it is you', false), 'verification');
   assert.equal(detectChallenge('https://www.instagram.com/p/ABC/', 'A normal post', false), null);
   assert.equal(detectChallenge('https://www.instagram.com/p/ABC/', 'My post explains what a captcha is', false), null);
+  assert.equal(detectChallenge('https://www.instagram.com/accounts/login/', 'Check your other device', false), 'verification');
+  assert.equal(detectChallenge('https://www.instagram.com/accounts/login/', 'Digite o código de confirmação', false), 'verification');
+  assert.equal(detectChallenge('https://www.instagram.com/p/ABC/', 'Check your other device', false), null);
 });

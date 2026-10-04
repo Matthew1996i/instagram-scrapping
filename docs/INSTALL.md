@@ -30,10 +30,10 @@ Edite `.env` localmente e preencha:
 
 Para gerar cada segredo, use `openssl rand -hex 32`. Não copie sessões ou senhas para issues, commits ou logs. `.env`, `data/`, HARs e arquivos de banco são ignorados pelo Git. O projeto não vem com uma conta pré-configurada.
 
-Em Linux/VPS, o processo da API roda com UID 1000:
+Em Linux/VPS, o processo da API roda com UID 1001 na imagem Playwright atual:
 
 ```sh
-sudo chown -R 1000:1000 data
+sudo chown -R 1001:1001 data
 chmod 700 data
 chmod 600 .env
 ```

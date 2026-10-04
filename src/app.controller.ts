@@ -85,6 +85,13 @@ export class AppController {
     return this.instagram.reloadSession(body?.login ?? 1);
   }
 
+  @Post('session/login')
+  @HttpCode(202)
+  beginManualLogin(@Headers('x-api-key') key?: string, @Body() body?: { login?: number }) {
+    this.authorize(key);
+    return this.instagram.beginManualLogin(body?.login ?? 1);
+  }
+
   @Get('profiles/:username')
   @HttpCode(202)
   profile(@Param('username') username: string, @Query('limit') limit: string | undefined, @Headers('x-api-key') key?: string) {
