@@ -9,6 +9,8 @@ if (mode !== 'api' && mode !== 'web') throw new Error('Usage: node scripts/dev-l
 const config = parse(readFileSync(resolve(root, '.env')));
 const env = { ...process.env, ...config };
 if (mode === 'api') {
+  // Allow a visible local collector without changing the saved production settings.
+  if (process.env.HEADLESS !== undefined) env.HEADLESS = process.env.HEADLESS;
   if (!config.MONGO_PASSWORD) throw new Error('Set MONGO_PASSWORD in .env');
   env.MONGODB_URI = `mongodb://instagram:${encodeURIComponent(config.MONGO_PASSWORD)}@127.0.0.1:27017/instagram?authSource=admin`;
   env.MONGODB_DATABASE = 'instagram';

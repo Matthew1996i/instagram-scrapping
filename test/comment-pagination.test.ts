@@ -119,6 +119,19 @@ test('known comments on consecutive pages do not stop discovery while the cursor
   assert.equal(result.comments.length, 2);
 });
 
+test('a long comment thread yields after eight pages and resumes from its saved cursor', async () => {
+  const pages = Array.from({ length: 9 }, (_, i) => ({ comments: [parent()],
+    has_more_comments: true, next_min_id: `cursor-${i}` }));
+  const run = fixture([...pages, rootEnd([])]);
+  const first = await run.collect(100);
+  assert.equal(first.partial, true);
+  assert.equal(run.paths.length, 8);
+  assert.equal(first.coverage.nextCursor, 'cursor-7');
+  const next = await run.collect(100, true);
+  assert.equal(next.partial, false);
+  assert.match(run.paths[8], /min_id=cursor-7/);
+});
+
 
 test('a changed reply counter reopens only that thread after a metric divergence', async () => {
   const run = fixture([rootEnd([parent(1)]), replyEnd([reply('101')]),

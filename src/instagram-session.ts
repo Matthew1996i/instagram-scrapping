@@ -15,6 +15,7 @@ import type { ChallengeKind } from './challenge';
 import { logger } from './logging';
 import type { RequestGate } from './login-request-gate';
 import { bindPacing, CollectionPacer, pace, retryAfterMs } from './collection-pacing';
+import { ProfileTurnQueue } from './profile-turn-queue';
 
 export function sessionOptions(env: NodeJS.ProcessEnv = process.env) {
   return {
@@ -67,6 +68,7 @@ export class InstagramSession {
   private http?: APIRequestContext;
   private readonly retainedPages = new Map<string, Page>();
   private tail: Promise<unknown> = Promise.resolve();
+  private readonly turns = new ProfileTurnQueue();
   private pending = 0;
   private closing = false;
   private loaded = false;
@@ -111,13 +113,13 @@ export class InstagramSession {
     };
   }
 
-  private enqueue<T>(job: () => Promise<T>): Promise<T> {
+  private enqueue<T>(job: () => Promise<T>, owner = '', priority: 'metrics' | 'collection' = 'collection'): Promise<T> {
     this.pending++;
-    const task = this.tail.then(async () => {
+    const task = this.turns.add(owner, priority, async () => {
       if (this.closing) throw new ServiceUnavailableException('Instagram session is shutting down');
       return job();
     }).finally(() => { this.pending--; });
-    this.tail = task.catch(() => undefined);
+    this.tail = this.turns.whenIdle();
     return task;
   }
 
@@ -374,14 +376,15 @@ export class InstagramSession {
           ? error.message.split('\n')[0].replace(/https?:\/\/\S+/g, '[url]').slice(0, 180) : 'unknown' }, 'instagram_http_error');
         return this.fail(new AuthFailure('instagram_request_failed'));
       }
-    });
+    }, '', priority);
   }
 
   run<T>(url: string, extract: (page: Page) => Promise<T>, observe?: (page: Page) => void,
-    retainPage?: (result: T) => boolean, priority: 'metrics' | 'collection' = 'collection'): Promise<T> {
+    retainPage?: (result: T) => boolean, priority: 'metrics' | 'collection' = 'collection',
+    owner = ''): Promise<T> {
     return this.enqueue(() => this.requestGate
       ? this.requestGate.run(priority, () => this.runBrowser(url, extract, observe, retainPage))
-      : this.runBrowser(url, extract, observe, retainPage));
+      : this.runBrowser(url, extract, observe, retainPage), owner, priority);
   }
 
   private async runBrowser<T>(url: string, extract: (page: Page) => Promise<T>, observe?: (page: Page) => void,

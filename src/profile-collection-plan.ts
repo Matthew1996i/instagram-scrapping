@@ -7,6 +7,7 @@ type PostState = { shortcode: string; type: 'post' | 'reel'; media?: { imageUrl?
     nextCursor?: string | null }; replies?: { status?: 'complete' | 'partial' | 'unavailable' } };
   collectedCommentCount?: number;
   collectionFinalizedAt?: string; collectionFailedAt?: string; refreshRequestedAt?: string | null;
+  collectionRetryAt?: string | null;
   publishedSnapshot?: unknown; isDeleted?: boolean };
 
 export function nextProfilePublication(links: Profile['links'], posts: PostState[], allowNew = true) {
@@ -22,6 +23,7 @@ export function nextProfilePublication(links: Profile['links'], posts: PostState
     if (post?.isDeleted) continue;
     const ready = post && publicationReady(post, post.collectedCommentCount ?? 0);
     if (post?.collectionFinalizedAt && ready && !post.refreshRequestedAt) continue;
+    if (post?.collectionRetryAt && post.collectionRetryAt > new Date().toISOString()) continue;
     if (!post && !allowNew) continue;
     const mediaCurrent = !post?.refreshRequestedAt || Boolean(post.media?.fetchedAt &&
       post.media.fetchedAt >= post.refreshRequestedAt);

@@ -94,7 +94,7 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
         if (!keep) this.retainedLogins.delete(url);
         return keep;
       } : undefined;
-      return session.run(url, extract, observe, retain, priority);
+      return session.run(url, extract, observe, retain, priority, this.accountContext.getStore() ?? '');
     });
     const owner = retainPage ? this.retainedLogins.get(url) : undefined;
     if (owner !== undefined) {
@@ -146,7 +146,7 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
     this.parseLimit(rawLimit, 50, 2000);
     const capture = new BrowserProfileCapture(username);
     const known = new Map((await this.database.discoveredLinks(username)).map(link => [link.shortcode, link]));
-    const progress = this.database.collection<{ _id: string; complete?: boolean; seenShortcodes?: string[]; pendingShortcodes?: string[]; processedShortcodes?: string[]; updatedAt?: string }>('profile_discovery_progress');
+    const progress = this.database.collection<{ _id: string; complete?: boolean; seenShortcodes?: string[]; pendingShortcodes?: string[]; processedShortcodes?: string[]; scrollY?: number; updatedAt?: string }>('profile_discovery_progress');
     const previous = await progress.findOne({ _id: username });
     if (previous?.pendingShortcodes?.length) {
       const waiting = await this.database.pendingMapping(previous.pendingShortcodes, previous.updatedAt);
@@ -163,6 +163,12 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
     return this.withPage(`https://www.instagram.com/${username}/`, async page => {
       await page.waitForTimeout(1500);
       await dismissOptionalPrompts(page);
+      if (previous?.scrollY && previous.scrollY > 0) {
+        await page.evaluate(target => {
+          if (window.scrollY + window.innerHeight < target) window.scrollTo(0, target);
+        }, previous.scrollY);
+        await page.waitForTimeout(900);
+      }
       const { user, counts, details: capturedDetails } = await capture.read(page);
       const displayedDetails = await browserProfileDetails(page, username);
       const details = { ...capturedDetails, imageUrl: null as string | null, ...displayedDetails };
@@ -176,7 +182,7 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
         discoveredCount: known.size, discoveryComplete: complete,
         discoveryBatch: { pendingShortcodes, observedAt: new Date().toISOString() }, fetchedAt: new Date().toISOString() });
       // Retain the actual browser tab between tasks. Known cards are traversed, never treated as the end.
-      for (let step = 0; step < 40; step++) {
+      for (let step = 0; step < 8; step++) {
         await Promise.all(pending.splice(0));
         const state = await page.evaluate(() => ({
           links: Array.from(document.querySelectorAll<HTMLAnchorElement>('main a[href]')).flatMap(a => {
@@ -501,7 +507,8 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
     let cursor: string | null = progress?.coverage?.nextCursor ?? null;
     let cursorName: 'min_id' | 'max_id' = progress?.coverage?.cursorName ?? 'min_id';
     const visited = new Set<string>();
-    for (let pageNumber = 0; coverage.status !== 'complete' && pageNumber < 50 && comments.size < targetCount; pageNumber++) {
+    let remainingPages = 8;
+    for (; coverage.status !== 'complete' && remainingPages > 0 && comments.size < targetCount; remainingPages--) {
       const query = new URLSearchParams({ can_support_threading: 'true', sort_order: 'popular' });
       if (cursor) query.set(cursorName, cursor);
       try {
@@ -554,7 +561,7 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
       let cursorName: 'min_id' | 'max_id' = thread.cursorName;
       const seen = new Set<string>();
       if (next) seen.add(next);
-      for (let step = 0; step < 50 && comments.size < targetCount; step++) {
+      for (; remainingPages > 0 && comments.size < targetCount; remainingPages--) {
         try {
           const query = new URLSearchParams({ is_chronological: 'true', paging_direction: 'view_more' });
           if (next) query.set(cursorName, next);

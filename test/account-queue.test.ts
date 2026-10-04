@@ -172,3 +172,30 @@ test('paused network jobs stay pending while other profiles and analysis advance
   await queue.dispatch();
   assert.deepEqual(sent.sort(), rows.map(row => row.id).sort());
 });
+
+test('a selected registered post is dispatched despite more than 100 older general jobs', async () => {
+  const selected = { _id: 'selected-id', id: 'selected-id', kind: 'reel', target: 'selected',
+    state: 'queued', priority: 1, attempts: 0, max_attempts: 5,
+    available_at: '2020-01-01T00:00:00Z', created_at: '2020-01-01T00:00:00Z' };
+  const dispatched: string[] = [];
+  const cursor = (rows: unknown[]) => ({ sort: () => ({ limit: () => ({ toArray: async () => rows }) }) });
+  const database = { collection: (name: string) => name === 'registered_profiles' ? {
+    find: () => ({ toArray: async () => [{ username: 'santos' }] }),
+  } : name === 'jobs' ? {
+    find: (filter: { target?: { $in?: string[] } }) => cursor(filter.target?.$in?.includes('selected') ? [selected] : []),
+    updateMany: async () => undefined,
+    updateOne: async () => undefined,
+  } : { findOne: async () => null } } as unknown as MongoDatabaseService;
+  const queue = new MongoQueueService(database, {} as InstagramService, {} as JevService);
+  const destination = { getJob: async () => null, add: async (_kind: string, job: { id: string }) => {
+    dispatched.push(job.id);
+  } };
+  Object.assign(queue, { queue: destination, analysisQueue: destination, metricsQueue: destination,
+    registeredPlan: async () => ({ blocked: new Set(['selected']), allowed: new Map([['selected', 'reel']]),
+      ownerByTarget: new Map([['selected', 'santos']]), activeAccounts: new Set(['santos']), paused: new Set() }),
+    accountLane: () => ({ queue: destination }), pauseMs: async () => 0,
+    enqueue: async () => undefined,
+    enqueueDiscovered: async () => undefined });
+  await queue.dispatch();
+  assert.deepEqual(dispatched, ['selected-id']);
+});

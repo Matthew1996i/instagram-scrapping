@@ -106,6 +106,7 @@ test('profile scroll traverses known cards until the bottom without loading and 
 
 test('a pending discovery batch yields before scrolling and resumes only after its posts finish', async () => {
   let progress: any = null; let storedProfile: any = null; let finished = false; let scrolls = 0; let opened = 0;
+  const restored: number[] = [];
   const links = ['Known', 'Pending'].map(shortcode => ({ shortcode, type: 'post', url: `https://www.instagram.com/p/${shortcode}/` }));
   const database = {
     discoveredLinks: async () => links, captureLinks: async () => undefined,
@@ -119,7 +120,8 @@ test('a pending discovery batch yields before scrolling and resumes only after i
     waitForTimeout: async () => undefined, mouse: { wheel: async () => { scrolls++; } },
     locator: () => ({ getByRole: () => ({ first: () => ({ count: async () => 0 }) }) }),
     getByRole: () => ({ first: () => ({ isVisible: async () => false }) }),
-    evaluate: async (fn: any, args: any) => typeof args === 'string' ? {} : String(fn).includes('script[type=')
+    evaluate: async (fn: any, args: any) => typeof args === 'number' ? (restored.push(args), undefined)
+      : typeof args === 'string' ? {} : String(fn).includes('script[type=')
       ? [{ user: { ...user, media_count: 2 } }] : { links, bottom: scrolls > 0, loading: false, scrollY: scrolls * 850 },
   };
   (service as any).withPage = async (_url: string, extract: any, _observe: any, retain: any) => {
@@ -131,8 +133,10 @@ test('a pending discovery batch yields before scrolling and resumes only after i
   await service.profile('example');
   assert.equal(opened, 1, 'no browser navigation while the batch is unfinished');
   finished = true;
+  progress.scrollY = 1200;
   const final = await service.profile('example');
   assert.equal(final.discoveryComplete, true);
   assert.deepEqual(final.discoveryBatch?.pendingShortcodes, []);
   assert.equal(scrolls, 1);
+  assert.deepEqual(restored, [1200]);
 });

@@ -265,7 +265,7 @@ export class MongoQueueService implements OnApplicationBootstrap, OnModuleDestro
       const username = String(row.username);
       const posts = await this.database.collection('posts').find({ sourceKeys: `profile:${username}` },
         { projection: { shortcode: 1, type: 1, media: 1, coverage: 1, collectionFinalizedAt: 1, publishedSnapshot: 1, isDeleted: 1,
-          refreshRequestedAt: 1, collectionFailedAt: 1 } }).toArray();
+          refreshRequestedAt: 1, collectionFailedAt: 1, collectionRetryAt: 1 } }).toArray();
       for (const post of posts) {
         (post as typeof post & { collectedCommentCount: number }).collectedCommentCount =
           Number((post as any).coverage?.comments?.collected ?? 0);
@@ -275,6 +275,7 @@ export class MongoQueueService implements OnApplicationBootstrap, OnModuleDestro
         { projection: { discoveryComplete: 1, links: 1, discoveryBatch: 1 } });
       if (!snapshot?.links?.length) continue;
       const progress = await this.database.collection<{ _id: string; pausedUntil?: string; targetCompleted?: number }>('profile_collection_progress').findOne({ _id: username });
+      if (progress?.pausedUntil && progress.pausedUntil > iso()) { paused.add(username); continue; }
       const completed = posts.filter(post => post.collectionFinalizedAt).length;
       const batch = new Set(snapshot.discoveryBatch?.pendingShortcodes ?? []);
       const ordered = [...snapshot.links.filter(link => batch.has(link.shortcode)),
@@ -352,7 +353,10 @@ export class MongoQueueService implements OnApplicationBootstrap, OnModuleDestro
     const accounts = await this.database.collection('registered_profiles').find({ enabled: true },
       { projection: { username: 1 } }).toArray();
     const allowedTargets = [...plan.allowed.keys()];
-    const [collectionDue, analysisDue, metricsDue, ...accountDue] = await Promise.all([
+    const [selectedDue, collectionDue, analysisDue, metricsDue, ...accountDue] = await Promise.all([
+      allowedTargets.length ? this.jobs.find({ ...ready, target: { $in: allowedTargets },
+        kind: { $in: ['post', 'reel', 'comments'] } }).sort({ priority: 1, created_at: 1 }).limit(100).toArray()
+        : Promise.resolve([]),
       this.jobs.find({ ...ready, kind: { $nin: ['analysis', 'metrics'] }, account: { $exists: false } })
         .sort({ priority: 1, created_at: 1 }).limit(100).toArray(),
       this.jobs.find({ ...ready, kind: 'analysis', account: { $exists: false } })
@@ -367,7 +371,8 @@ export class MongoQueueService implements OnApplicationBootstrap, OnModuleDestro
           .sort({ priority: 1, created_at: 1 }).limit(5).toArray()] : []),
       ]),
     ]);
-    const due = [...accountDue.flat(), ...analysisDue, ...metricsDue, ...collectionDue];
+    const due = [...new Map([...selectedDue, ...accountDue.flat(), ...analysisDue, ...metricsDue, ...collectionDue]
+      .map(row => [row._id ?? row.id, row])).values()];
     const groups = new Map<string, Job[]>();
     for (const row of due) {
       const key = row.account ?? 'default';
@@ -642,7 +647,7 @@ export class MongoQueueService implements OnApplicationBootstrap, OnModuleDestro
       const inBatch = Number(state?.inBatch ?? 0) + 1;
       await progress.updateOne({ _id: username }, { $set: {
         inBatch: inBatch >= 5 ? 0 : inBatch,
-        pausedUntil: null,
+        pausedUntil: new Date(Date.now() + 5000).toISOString(),
         lastShortcode: shortcode, updatedAt: iso(),
       } }, { upsert: true });
       if (state?.targetCompleted) {

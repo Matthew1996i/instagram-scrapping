@@ -153,3 +153,16 @@ test('an intermediate profile snapshot retains publications discovered in earlie
   assert.equal(preserveProfileDiscovery(current, previous).discoveredCount, 2);
   assert.equal(preserveProfileDiscovery({ ...current, discoveryComplete: true }, previous).discoveredCount, 1);
 });
+
+test('a delayed comment retry yields to another unpublished post in the same profile', () => {
+  const links = ['stalled', 'next'].map(shortcode => ({ shortcode, type: 'post' as const,
+    url: `https://www.instagram.com/p/${shortcode}/` }));
+  const stalled = { shortcode: 'stalled', type: 'post' as const,
+    media: { imageUrl: 'https://cdn.example/first.jpg', metrics: { commentCount: 30 } },
+    coverage: { comments: { status: 'partial' as const, nextCursor: null } },
+    collectionRetryAt: new Date(Date.now() + 300_000).toISOString() };
+  assert.deepEqual(nextProfilePublication(links, [stalled]), { kind: 'post', target: 'next' });
+  assert.deepEqual(nextProfilePublication(links, [{ ...stalled,
+    collectionRetryAt: new Date(Date.now() - 1000).toISOString() }]),
+  { kind: 'comments', target: 'stalled' });
+});
