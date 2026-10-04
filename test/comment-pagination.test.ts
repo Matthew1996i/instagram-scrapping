@@ -132,6 +132,22 @@ test('a long comment thread yields after eight pages and resumes from its saved 
   assert.match(run.paths[8], /min_id=cursor-7/);
 });
 
+test('finishing each reply thread still consumes the shared eight-request turn and resumes remaining parents', async () => {
+  const parents = Array.from({ length: 20 }, (_, i) => ({ pk: String(100 + i), text: 'Parent', child_comment_count: 1 }));
+  const run = fixture([rootEnd(parents), ...parents.map((p, i) => replyEnd([
+    { pk: String(1000 + i), text: 'Reply', parent_comment_id: p.pk },
+  ]))]);
+  const first = await run.collect(100);
+  assert.equal(run.paths.length, 8, 'one root page plus seven completed reply threads must yield');
+  assert.equal(first.partial, true);
+  const second = await run.collect(100, true);
+  assert.equal(run.paths.length, 16);
+  assert.match(run.paths[8], /\/107\/child_comments\//, 'resume the next parent, not the first one');
+  assert.equal(second.partial, true);
+  assert.equal((await run.collect(100, true)).partial, false);
+  assert.equal(run.paths.length, 21);
+});
+
 
 test('a changed reply counter reopens only that thread after a metric divergence', async () => {
   const run = fixture([rootEnd([parent(1)]), replyEnd([reply('101')]),

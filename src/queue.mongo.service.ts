@@ -10,6 +10,7 @@ import { JevService } from './jev.service';
 import { nextProfilePublication } from './profile-collection-plan';
 import { publicationReady } from './publication-readiness';
 import { dedicatedMetricFilter, metricCollectionDue } from './profile-metrics';
+import { mappingRetry } from './mapping-retry';
 import type { Profile } from './instagram.types';
 
 export type JobKind = 'profile' | 'feed' | 'post' | 'reel' | 'comments' | 'likes' | 'term' | 'social' | 'analysis' | 'metrics';
@@ -555,7 +556,7 @@ export class MongoQueueService implements OnApplicationBootstrap, OnModuleDestro
       if (['post', 'reel', 'comments'].includes(job.kind)) {
         const complete = await this.finalizeRegisteredPost(job.target);
         const progress = await this.database.collection('posts').findOne({ shortcode: job.target },
-          { projection: { 'media.metrics.commentCount': 1, coverage: 1 } });
+          { projection: { 'media.metrics.commentCount': 1, coverage: 1, mappingRetry: 1 } });
         log.info({ event: 'publication_mapping_progress', complete,
           collectedComments: progress?.coverage?.comments?.collected ?? 0,
           expectedComments: progress?.media?.metrics?.commentCount ?? null,
@@ -564,11 +565,13 @@ export class MongoQueueService implements OnApplicationBootstrap, OnModuleDestro
           reason: progress?.coverage?.comments?.reason,
           hasCursor: Boolean(progress?.coverage?.comments?.nextCursor) }, 'publication_mapping_progress');
         if (!complete && comments) {
-          const hasNextPage = Boolean(comments.coverage.nextCursor) ||
-            Object.values(comments.repliesCoverage.threads ?? {}).some(thread => !thread.complete && thread.nextCursor);
-          const retryAt = hasNextPage ? iso() : later(300);
+          const retry = mappingRetry(comments, progress?.media?.metrics?.commentCount ?? null, progress?.mappingRetry);
+          const retryAt = later(retry.delaySeconds);
           await this.database.collection<{ _id: string }>('posts').updateOne({ _id: job.target },
-            { $set: { collectionRetryAt: retryAt } });
+            { $set: { collectionRetryAt: retryAt, mappingRetry: {
+              fingerprint: retry.fingerprint, stalledAttempts: retry.stalledAttempts } } });
+          log.info({ event: 'publication_mapping_retry', stalledAttempts: retry.stalledAttempts,
+            retryInSeconds: retry.delaySeconds }, 'publication_mapping_retry');
           await this.enqueue('comments', job.target, String(job.item_limit));
         }
       }
@@ -630,7 +633,7 @@ export class MongoQueueService implements OnApplicationBootstrap, OnModuleDestro
       { $set: { collectionFinalizedAt: finalizedAt, refreshRequestedAt: null,
         publishedSnapshot: { media: post.media!, coverage: post.coverage!,
           collectedCommentCount: stored, publishedAt: finalizedAt } },
-        $unset: { collectionRetryAt: '', collectionFailedAt: '' } });
+        $unset: { collectionRetryAt: '', collectionFailedAt: '', mappingRetry: '' } });
     if (!updated.modifiedCount) return false;
     const obsolete = await this.jobs.find({ target: shortcode, kind: 'comments', state: 'queued' },
       { projection: { _id: 1 } }).toArray();

@@ -511,7 +511,8 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
     let cursorName: 'min_id' | 'max_id' = progress?.coverage?.cursorName ?? 'min_id';
     const visited = new Set<string>();
     let remainingPages = 8;
-    for (; coverage.status !== 'complete' && remainingPages > 0 && comments.size < targetCount; remainingPages--) {
+    for (; coverage.status !== 'complete' && remainingPages > 0 && comments.size < targetCount;) {
+      remainingPages--;
       const query = new URLSearchParams({ can_support_threading: 'true', sort_order: 'popular' });
       if (cursor) query.set(cursorName, cursor);
       try {
@@ -564,7 +565,8 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
       let cursorName: 'min_id' | 'max_id' = thread.cursorName;
       const seen = new Set<string>();
       if (next) seen.add(next);
-      for (; remainingPages > 0 && comments.size < targetCount; remainingPages--) {
+      for (; remainingPages > 0 && comments.size < targetCount;) {
+        remainingPages--;
         try {
           const query = new URLSearchParams({ is_chronological: 'true', paging_direction: 'view_more' });
           if (next) query.set(cursorName, next);
@@ -594,6 +596,7 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
       if (!thread.complete) allReplies = false;
     }
     repliesCoverage.collected = [...comments.values()].filter(c => c.parentId).length;
+    if (!allReplies && remainingPages === 0) repliesCoverage.reason = 'turn_budget_exhausted';
     if (allReplies) { repliesCoverage.status = 'complete'; repliesCoverage.reason = null; }
     const final = { ...result(), finalSnapshot: !resume };
     await this.database.saveComments(shortcode,final.comments,final);
