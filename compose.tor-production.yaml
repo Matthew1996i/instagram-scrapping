@@ -2,7 +2,7 @@
 services:
   tor-gateway:
     user: "1001:1001"
-  instagram-api:
+  instagram-scraper:
     environment:
       TOR_ENABLED: "true"
       TOR_MODE: fallback

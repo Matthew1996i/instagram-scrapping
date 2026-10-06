@@ -1,0 +1,14 @@
+node_modules
+dist
+.env
+.env.*
+data
+backups
+frontend-access.json
+deployment.json
+.git
+._*
+**/._*
+.DS_Store
+sms-service
+docs/sms-service.md

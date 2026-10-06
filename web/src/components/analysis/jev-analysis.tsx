@@ -1,6 +1,5 @@
 'use client';
 
-import { useEffect, useState } from 'react';
 import type { Analysis } from '@/services/profiles/profiles.types';
 import { date } from '@/shared/format';
 
@@ -59,65 +58,14 @@ const AnswerValue = ({ answer, field }: { answer: NonNullable<Analysis['answers'
 };
 
 export const JevAnalysis = ({ analysis, username }: { analysis: Analysis | null; username: string }) => {
-  const [currentAnalysis, setCurrentAnalysis] = useState(analysis);
-  const [jobId, setJobId] = useState<string | null>(null);
-  const [updating, setUpdating] = useState(false);
-  const [error, setError] = useState('');
-  const endpoint = `/api/profiles/${encodeURIComponent(username)}/analysis`;
-  useEffect(() => { setCurrentAnalysis(analysis); }, [analysis]);
-  useEffect(() => {
-    if (!jobId) return;
-    const controller = new AbortController();
-    let timer: number;
-    const poll = async () => {
-      try {
-        const response = await fetch(`${endpoint}?job=${encodeURIComponent(jobId)}`, {
-          signal: controller.signal, cache: 'no-store',
-        });
-        if (!response.ok) throw new Error('Não foi possível consultar a análise.');
-        const result = await response.json() as { analysis: Analysis | null; state: string | null };
-        if (result.state === 'completed') {
-          setCurrentAnalysis(result.analysis);
-          setJobId(null);
-          setUpdating(false);
-        } else if (result.state === 'failed') {
-          setError('A análise não foi concluída. Tente novamente.');
-          setJobId(null);
-          setUpdating(false);
-        } else timer = window.setTimeout(poll, 2000);
-      } catch {
-        if (controller.signal.aborted) return;
-        setError('Não foi possível consultar a análise. Tente novamente.');
-        setJobId(null);
-        setUpdating(false);
-      }
-    };
-    timer = window.setTimeout(poll, 1000);
-    return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [endpoint, jobId]);
-  const refresh = async () => {
-    setUpdating(true);
-    setError('');
-    try {
-      const response = await fetch(endpoint, { method: 'POST' });
-      if (!response.ok) throw new Error('Não foi possível iniciar a análise.');
-      const job = await response.json() as { id: string };
-      setJobId(job.id);
-    } catch {
-      setError('Não foi possível iniciar a análise. Tente novamente.');
-      setUpdating(false);
-    }
-  };
   const shown = ['niche', 'subniche', 'accountType', 'audience', 'language', 'geographicFocus',
     'primaryGoal', 'tone', 'callToAction'];
-  const entries = shown.flatMap(key => currentAnalysis?.answers?.[key] ? [[key, currentAnalysis.answers[key]] as const] : []);
+  const entries = shown.flatMap(key => analysis?.answers?.[key] ? [[key, analysis.answers[key]] as const] : []);
   return <section className="section analysisSection"><div className="sectionHead"><h2>Sobre o perfil</h2>
     </div>
     <div className="card analysis">{entries.length > 0 ? <div className="analysisGrid">{entries.map(([key, answer]) =>
       <div key={key}><small>{labels[key] || key}</small><AnswerValue answer={answer} field={key} /></div>)}</div>
       : <p className="empty">Análise do perfil em andamento.</p>}
-      {currentAnalysis?.analyzedAt && <small className="analysisDate">Atualizado em {date(currentAnalysis.analyzedAt)}</small>}
-      <div className="analysisAction"><button type="button" className="secondary" onClick={refresh} disabled={updating}>
-        {updating ? 'Atualizando…' : 'Atualizar análise'}</button>
-        {error && <small role="alert">{error}</small>}</div></div></section>;
+      {analysis?.analyzedAt && <small className="analysisDate">Atualizado em {date(analysis.analyzedAt)}</small>}
+    </div></section>;
 };

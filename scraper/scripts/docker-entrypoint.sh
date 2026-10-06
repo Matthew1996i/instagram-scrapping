@@ -59,7 +59,12 @@ if [ "${AUTH_REMOTE_ENABLED:-false}" = true ]; then
   websockify --web=/usr/share/novnc/ 6080 127.0.0.1:5900 &
   websockify_pid=$!
 fi
-node --require ./dist/tracing.js dist/main.js &
+entrypoint=dist/scraper.js
+if [ -n "${SCRAPER_LOGIN_INDEX:-}" ]; then
+  export LOGIN_INDEX="$SCRAPER_LOGIN_INDEX"
+  entrypoint=dist/scraper-login.js
+fi
+node --require ./dist/tracing.js "$entrypoint" &
 node_pid=$!
 set +e
 wait "$node_pid"

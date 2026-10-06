@@ -5,26 +5,13 @@ import { MongoMonitoringService } from '../src/monitoring.mongo.service';
 import type { MongoDatabaseService } from '../src/database.mongo.service';
 import type { MongoQueueService } from '../src/queue.mongo.service';
 import type { Profile } from '../src/instagram.types';
-import { hasInitialProfile } from '../web/src/services/profiles/profile-readiness';
-import type { Registration } from '../web/src/services/profiles/profiles.types';
 
-const registration: Registration = { username: 'alice', source: 'instagram', enabled: true,
+const registration = { username: 'alice', source: 'instagram' as const, enabled: true,
   next_run_at: '2026-10-03T02:00:00Z', updated_at: '2026-10-03T01:00:00Z' };
 const complete: Profile = { username: 'alice', url: 'https://www.instagram.com/alice/',
   title: 'Alice', description: 'Profile', fullName: 'Alice', imageUrl: 'https://example.invalid/photo.jpg',
   isPrivate: false, isVerified: false, counts: { followers: 100, following: 8, posts: 10 },
   fetchedAt: '2026-10-02T12:00:00Z', links: [] };
-
-test('initial metrics display without waiting for photo or profile metadata', () => {
-  assert.equal(hasInitialProfile(registration), false);
-  assert.equal(hasInitialProfile({ ...registration, snapshot: { fetchedAt: complete.fetchedAt,
-    imageUrl: complete.imageUrl, counts: { followers: 100 } } }), false);
-  assert.equal(hasInitialProfile({ ...registration, snapshot: complete }), true);
-  assert.equal(hasInitialProfile({ ...registration, snapshot: { ...complete,
-    counts: { followers: 100 } } }), false);
-  assert.equal(hasInitialProfile({ ...registration, snapshot: { ...complete, imageUrl: null,
-    isPrivate: null, isVerified: null } }), true);
-});
 
 test('partial refresh retains initial fields, while explicit false and zero still update them', () => {
   const partial: Profile = { ...complete, fullName: undefined, imageUrl: null, description: null,
@@ -38,7 +25,6 @@ test('partial refresh retains initial fields, while explicit false and zero stil
   assert.equal(saved.fullName, 'Alice');
   assert.equal(saved.imageUrl, complete.imageUrl);
   assert.deepEqual(saved.counts, { followers: 100, following: 8, posts: 11 });
-  assert.equal(hasInitialProfile({ ...registration, snapshot: saved }), true);
   const changed = preserveProfileDiscovery({ ...saved, isVerified: false, isPrivate: false,
     counts: { followers: 0, following: 0, posts: 0 } }, { ...complete, isVerified: true, isPrivate: true });
   assert.equal(changed.isVerified, false);
@@ -59,7 +45,6 @@ test('cards recover already stored initial fields when a newer snapshot omits th
   const [profile] = await service.registeredProfiles();
   assert.equal(profile.snapshot?.fullName, 'Alice');
   assert.deepEqual(profile.snapshot?.counts, { followers: 100, following: 8, posts: 11 });
-  assert.equal(hasInitialProfile(profile), true);
 });
 
 test('empty or invalid profile fields preserve prior values and valid changes replace them', () => {
@@ -87,5 +72,6 @@ test('a saved first metric is visible before publication discovery creates a pro
   }, collection: () => ({ find: () => ({ toArray: async () => [] }) }) } as unknown as MongoDatabaseService;
   const [profile] = await new MongoMonitoringService(database, {} as MongoQueueService).registeredProfiles();
   assert.equal(profile.snapshot?.counts.followers, 100);
-  assert.equal(hasInitialProfile(profile), true);
+  assert.equal(profile.snapshot?.counts.following, 8);
+  assert.equal(profile.snapshot?.counts.posts, 10);
 });

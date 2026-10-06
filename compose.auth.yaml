@@ -1,6 +1,6 @@
 # Opt-in recovery console. Access only through an SSH tunnel to this host.
 services:
-  instagram-api:
+  instagram-scraper:
     environment:
       AUTH_REMOTE_ENABLED: "true"
     ports:

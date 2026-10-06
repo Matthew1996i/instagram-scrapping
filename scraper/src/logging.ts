@@ -29,7 +29,7 @@ export function sanitizeLog(value: unknown, secrets: string[], seen = new WeakSe
 }
 
 export function createLogger(destination: DestinationStream, secrets = secretValues()): Logger {
-  return pino({ level: process.env.LOG_LEVEL || 'info', base: { service: 'instagram-api' },
+  return pino({ level: process.env.LOG_LEVEL || 'info', base: { service: process.env.OTEL_SERVICE_NAME || 'instagram-scraper' },
     timestamp: () => `,"time":"${saoPauloTimestamp(new Date())}"`,
     formatters: { level: label => ({ level: label }) },
     mixin: () => requestContext.getStore() || {},
@@ -38,7 +38,7 @@ export function createLogger(destination: DestinationStream, secrets = secretVal
 }
 
 function secretValues(): string[] {
-  return ['EMAIL','SENHA','API_KEY','POSTGRES_PASSWORD','GRAFANA_ADMIN_PASSWORD'].map(key => process.env[key] || '').filter(Boolean);
+  return ['EMAIL','SENHA','API_KEY','POSTGRES_PASSWORD','GRAFANA_ADMIN_PASSWORD','MONGO_PASSWORD','MONGODB_URI','API_MONGODB_URI','JEV_KEY_ENCRYPTION_SECRET','TYPESAFE_API_KEY'].map(key => process.env[key] || '').filter(Boolean);
 }
 
 let root: Logger | undefined;
@@ -47,9 +47,10 @@ export function logger(): Logger {
   if (process.env.NODE_ENV === 'test') { root=createLogger({write:()=>undefined});return root; }
   const directory = resolve(process.env.LOG_DIR || './data/logs');
   mkdirSync(directory,{recursive:true});
-  const file = createStream((time,index) => !time ? 'api.log' : `api-${new Date(time).toISOString().replace(/[:.]/g,'-')}-${index}.log`,
+  const role = process.env.OTEL_SERVICE_NAME === 'instagram-api' ? 'api' : 'scraper';
+  const file = createStream((time,index) => !time ? `${role}.log` : `${role}-${new Date(time).toISOString().replace(/[:.]/g,'-')}-${index}.log`,
     { path:directory,size:'10M',interval:'1d',maxFiles:14,mode:0o600 });
-  file.on('error', () => process.stderr.write('{"level":"error","service":"instagram-api","event":"log_file_unavailable"}\n'));
+  file.on('error', () => process.stderr.write('{"level":"error","service":"instagram-scraper","event":"log_file_unavailable"}\n'));
   root = createLogger(pino.multistream([{stream:process.stdout},{stream:file}]));
   return root;
 }

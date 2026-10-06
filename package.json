@@ -1,53 +1,14 @@
 {
-  "name": "instagram-api",
-  "version": "0.1.0",
+  "name": "instagram-services",
   "private": true,
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
-    "start": "node dist/main.js",
-    "docker:up": "sh scripts/docker-up.sh",
-    "dev": "node scripts/dev-api.cjs",
+    "build": "npm --prefix api run build && npm --prefix scraper run build",
+    "dev": "npm --prefix api run dev",
+    "dev:scraper": "npm --prefix scraper run dev",
     "dev:local": "node scripts/dev-local.cjs api",
-    "login": "tsx scripts/login.ts",
-    "login:remote": "node scripts/session-login.cjs",
-    "test:tor-login": "tsx scripts/test-tor-login.ts",
-    "test:browser-login": "tsx scripts/test-browser-login.ts",
-    "test:browser-comments": "tsx scripts/test-browser-comments.ts",
-    "import:cookies": "tsx scripts/import-cookies.ts",
-    "import:clipboard": "tsx scripts/import-clipboard.ts",
-    "test": "NODE_ENV=test node --import tsx --test test/*.test.ts",
-    "test:browser": "NODE_ENV=test node --import tsx --test test/*.browser.ts",
-    "test:integration": "docker compose run --rm --no-deps -T -e NODE_ENV=test -v ./test:/tests:ro instagram-api node --test /tests/persistence.integration.cjs"
-  },
-  "dependencies": {
-    "@nestjs/common": "^11.0.0",
-    "@nestjs/core": "^11.0.0",
-    "@nestjs/platform-express": "^11.0.0",
-    "@opentelemetry/auto-instrumentations-node": "^0.80.0",
-    "@opentelemetry/exporter-trace-otlp-http": "^0.222.0",
-    "@opentelemetry/resources": "^2.11.0",
-    "@opentelemetry/sdk-node": "^0.222.0",
-    "@opentelemetry/semantic-conventions": "^1.43.0",
-    "bullmq": "^6.3.9",
-    "dotenv": "^16.0.0",
-    "ioredis": "^6.0.0",
-    "mongodb": "^7.6.0",
-    "mongoose": "^9.10.3",
-    "patchright": "1.63.0",
-    "pg": "^8.23.0",
-    "pino": "^10.3.1",
-    "playwright": "1.63.0",
-    "reflect-metadata": "^0.2.0",
-    "rotating-file-stream": "^3.2.10",
-    "rxjs": "^7.8.0"
-  },
-  "devDependencies": {
-    "@types/node": "^22.0.0",
-    "@types/pg": "^8.23.1",
-    "tsx": "^4.0.0",
-    "typescript": "^5.0.0"
-  },
-  "engines": {
-    "node": ">=22"
+    "dev:local:scraper": "node scripts/dev-local.cjs scraper",
+    "dev:web": "npm --prefix web run dev:local",
+    "test": "npm --prefix scraper test",
+    "docker:up": "sh scripts/docker-up.sh"
   }
 }

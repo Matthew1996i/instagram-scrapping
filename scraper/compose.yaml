@@ -1,0 +1,21 @@
+# Standalone scraper; MongoDB, Redis and CAPTCHA are supplied through .env.
+services:
+  instagram-scraper:
+    build: .
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 150s
+    env_file: .env
+    environment:
+      API_KEY: ""
+      OTEL_SERVICE_NAME: instagram-scraper
+      LOG_DIR: /app/data/logs
+      AUTOMATION_PROFILE_DIR: /app/browser-profile
+      SESSION_FILE: /app/data/instagram-auth.json
+      HEADLESS: "false"
+    volumes:
+      - ./data:/app/data
+      - browser_profile:/app/browser-profile
+    shm_size: 1gb
+volumes:
+  browser_profile:

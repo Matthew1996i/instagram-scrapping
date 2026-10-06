@@ -17,13 +17,45 @@ services:
       timeout: 10s
       retries: 3
   instagram-api:
-    build: ${DEPLOY_ROOT:-.}
+    build:
+      context: ${DEPLOY_ROOT:-.}/api
+      target: api
+    init: true
+    restart: unless-stopped
+    environment:
+      PORT: 3000
+      API_KEY: ${API_KEY:?Set API_KEY in .env}
+      MONGODB_URI: mongodb://instagram:${MONGO_PASSWORD:?Set MONGO_PASSWORD in .env}@mongo:27017/instagram?authSource=admin
+      API_MONGODB_URI: ${API_MONGODB_URI:-}
+      MONGODB_DATABASE: instagram
+      LOG_DIR: /app/data/logs
+      OTEL_SERVICE_NAME: instagram-api
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://instagram-tempo:4318/v1/traces
+    depends_on:
+      mongo:
+        condition: service_healthy
+    ports: ["127.0.0.1:3004:3000"]
+    volumes:
+      - ${DEPLOY_ROOT:-.}/data/logs:/app/data/logs
+    networks:
+      default: {}
+      dokploy-network:
+        aliases: [instagram-api]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 45s
+  instagram-scraper:
+    build:
+      context: ${DEPLOY_ROOT:-.}/scraper
+      target: scraper
     init: true
     restart: unless-stopped
     stop_grace_period: 150s
     env_file: ${DEPLOY_ROOT:-.}/.env
     environment:
-      PORT: 3000
       NODE_ENV: production
       SESSION_FILE: /app/data/instagram-auth.json
       DATA_FILE: /app/data/collections.json
@@ -34,6 +66,9 @@ services:
       REDIS_PORT: 6379
       HEADLESS: "false"
       AUTOMATION_PROFILE_DIR: /app/browser-profile
+      API_KEY: ""
+      JEV_KEY_ENCRYPTION_SECRET: ${JEV_KEY_ENCRYPTION_SECRET:-${API_KEY:-}}
+      OTEL_SERVICE_NAME: instagram-scraper
       LOG_DIR: /app/data/logs
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://instagram-tempo:4318/v1/traces
     depends_on:
@@ -43,7 +78,6 @@ services:
         condition: service_healthy
       captcha-audio:
         condition: service_healthy
-    ports: ["127.0.0.1:3004:3000"]
     volumes:
       - ${DEPLOY_ROOT:-.}/data:/app/data
       - browser_profile:/app/browser-profile
@@ -54,13 +88,7 @@ services:
     networks:
       default: {}
       dokploy-network:
-        aliases: [instagram-api]
-    healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 45s
+        aliases: [instagram-scraper]
   captcha-audio:
     build: ${DEPLOY_ROOT:-.}/captcha-audio
     init: true
@@ -145,6 +173,8 @@ services:
     volumes:
       - ${DEPLOY_ROOT:-.}/deploy/config.vps.alloy:/etc/alloy/config.alloy:ro
       - ${DEPLOY_ROOT:-.}/data/logs:/var/log/instagram:ro
+      - ${DEPLOY_ROOT:-.}/api/data/logs:/var/log/instagram-api:ro
+      - ${DEPLOY_ROOT:-.}/scraper/data/logs:/var/log/instagram-scraper:ro
       - alloy_data:/var/lib/alloy/data
     networks: [dokploy-network]
 networks:

@@ -13,7 +13,37 @@ services:
       - "127.0.0.1:3002:3002"
   instagram-api:
     profiles: [containerized-app]
-    build: .
+    build:
+      context: ./api
+      target: api
+    init: true
+    restart: unless-stopped
+    environment:
+      PORT: 3000
+      API_KEY: ${API_KEY:?Set API_KEY in .env}
+      MONGODB_URI: mongodb://instagram:${MONGO_PASSWORD:?Set MONGO_PASSWORD in .env}@mongo:27017/instagram?authSource=admin
+      API_MONGODB_URI: ${API_MONGODB_URI:-}
+      MONGODB_DATABASE: instagram
+      LOG_DIR: /app/data/logs
+      OTEL_SERVICE_NAME: instagram-api
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://tempo:4318/v1/traces
+    depends_on:
+      mongo:
+        condition: service_healthy
+    ports: ["127.0.0.1:3000:3000"]
+    volumes:
+      - ./data/logs:/app/data/logs
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 45s
+  instagram-scraper:
+    profiles: [containerized-app]
+    build:
+      context: ./scraper
+      target: scraper
     init: true
     restart: unless-stopped
     stop_grace_period: 150s
@@ -26,6 +56,9 @@ services:
       REDIS_PORT: 6379
       HEADLESS: "false"
       AUTOMATION_PROFILE_DIR: /app/browser-profile
+      API_KEY: ""
+      JEV_KEY_ENCRYPTION_SECRET: ${JEV_KEY_ENCRYPTION_SECRET:-${API_KEY:-}}
+      OTEL_SERVICE_NAME: instagram-scraper
       LOG_DIR: /app/data/logs
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://tempo:4318/v1/traces
       TYPESAFE_API_KEY: ${TYPESAFE_API_KEY:-}
@@ -37,8 +70,6 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-    ports:
-      - "127.0.0.1:3000:3000"
     volumes:
       - ./data:/app/data
       - browser_profile:/app/browser-profile
@@ -48,11 +79,6 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-    healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
   captcha-audio:
     build: ./captcha-audio
     init: true
@@ -157,6 +183,8 @@ services:
     volumes:
       - ./observability/config.alloy:/etc/alloy/config.alloy:ro
       - ./data/logs:/var/log/instagram:ro
+      - ./api/data/logs:/var/log/instagram-api:ro
+      - ./scraper/data/logs:/var/log/instagram-scraper:ro
       - alloy_data:/var/lib/alloy/data
     depends_on:
       loki:

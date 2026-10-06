@@ -1,20 +1,42 @@
-import { Body, Controller, Delete, Get, Header, Headers, HttpCode, NotFoundException, Param, Post, Query, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
-import { CollectionService } from './collection.service';
-import { InstagramService } from './instagram.service';
-import { DatabaseService } from './database.service';
-import { QueueService } from './queue.service';
-import { MonitoringService } from './monitoring.service';
+import { BadRequestException, Controller, Get, Header, Headers, NotFoundException, Param, Query, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
+import { ReadDatabaseService } from './read-database.service';
+import { MonitoringReadService } from './monitoring-read.service';
 import { validateShortcode, validateUsername } from './config';
-import { JevService } from './jev.service';
 
 @Controller()
 export class AppController {
-  constructor(private readonly instagram: InstagramService, private readonly collection: CollectionService, private readonly database: DatabaseService, private readonly queue: QueueService, private readonly monitoring: MonitoringService, private readonly jev: JevService) {}
-
+  constructor(private readonly database: ReadDatabaseService, private readonly monitoring: MonitoringReadService) {}
   private authorize(key: string | undefined): void {
     if (!key || key !== process.env.API_KEY) throw new UnauthorizedException('Invalid API key');
   }
-
+  private async storedJob(id: string) {
+    if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id)) throw new BadRequestException('Invalid job ID');
+    const job = await this.database.collection('jobs').findOne({ _id: id } as any);
+    if (!job) throw new NotFoundException('Job not found');
+    return job;
+  }
+  @Get('profiles/:username')
+  async profile(@Param('username') username: string, @Headers('x-api-key') key?: string) {
+    this.authorize(key);
+    const profile = await this.database.models.profiles.findOne({ _id: validateUsername(username) }).lean();
+    if (!profile) throw new NotFoundException('Profile not captured');
+    return profile;
+  }
+  @Get('posts/:shortcode')
+  post(@Param('shortcode') shortcode: string, @Headers('x-api-key') key?: string) { return this.storedPost(shortcode, key); }
+  @Get('reels/:shortcode')
+  reel(@Param('shortcode') shortcode: string, @Headers('x-api-key') key?: string) { return this.storedPost(shortcode, key); }
+  @Get('posts/:shortcode/comments')
+  async comments(@Param('shortcode') shortcode: string, @Headers('x-api-key') key?: string) { return (await this.storedPost(shortcode, key)).comments; }
+  @Get('posts/:shortcode/likes')
+  async likes(@Param('shortcode') shortcode: string, @Headers('x-api-key') key?: string) { return (await this.storedPost(shortcode, key)).likes; }
+  @Get('feed')
+  feed(@Query('limit') rawLimit: string | undefined, @Headers('x-api-key') key?: string) {
+    this.authorize(key);
+    const limit = rawLimit === undefined ? 50 : Number(rawLimit);
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) throw new BadRequestException('Invalid limit');
+    return this.database.collection('posts').find({ sourceKeys: 'feed', geographicStatus: { $ne: 'excluded' } }).sort({ lastSeen: -1 }).limit(limit).toArray();
+  }
   @Get('health')
   async health(): Promise<{ status: string; database: string }> {
     if (!(await this.database.health())) throw new ServiceUnavailableException('Database unavailable');
@@ -57,82 +79,6 @@ export class AppController {
     return `${lines.join('\n')}\n`;
   }
 
-  @Get('session')
-  session(@Headers('x-api-key') key?: string) {
-    this.authorize(key);
-    return this.instagram.sessionStatus();
-  }
-
-  @Get('settings/jev')
-  jevSettings(@Headers('x-api-key') key?: string) { this.authorize(key); return this.jev.keyStatus(); }
-  @Post('settings/jev')
-  async saveJevSettings(@Body() body: unknown, @Headers('x-api-key') key?: string) {
-    this.authorize(key);
-    const status = await this.jev.saveKey(body);
-    const profiles = await this.monitoring.registeredProfiles();
-    for (const profile of profiles) if (profile.enabled) {
-      const snapshot = await this.database.collection('profiles').findOne({ username: profile.username });
-      if (snapshot) await this.queue.enqueueInitialAnalysis(String(profile.username));
-    }
-    return status;
-  }
-  @Delete('settings/jev')
-  clearJevSettings(@Headers('x-api-key') key?: string) { this.authorize(key); return this.jev.clearKey(); }
-
-  @Post('session/reload')
-  reloadSession(@Headers('x-api-key') key?: string, @Body() body?: { login?: number }) {
-    this.authorize(key);
-    return this.instagram.reloadSession(body?.login ?? 1);
-  }
-
-  @Post('session/login')
-  @HttpCode(202)
-  beginManualLogin(@Headers('x-api-key') key?: string, @Body() body?: { login?: number }) {
-    this.authorize(key);
-    return this.instagram.beginManualLogin(body?.login ?? 1);
-  }
-
-  @Get('profiles/:username')
-  @HttpCode(202)
-  profile(@Param('username') username: string, @Query('limit') limit: string | undefined, @Headers('x-api-key') key?: string) {
-    this.authorize(key);
-    return this.queue.enqueue('profile', username, limit);
-  }
-
-  @Get('feed')
-  @HttpCode(202)
-  feed(@Query('limit') limit: string | undefined, @Headers('x-api-key') key?: string) {
-    this.authorize(key);
-    return this.queue.enqueue('feed', '', limit);
-  }
-
-  @Get('posts/:shortcode')
-  @HttpCode(202)
-  post(@Param('shortcode') shortcode: string, @Query('limit') limit: string | undefined, @Headers('x-api-key') key?: string) {
-    this.authorize(key);
-    return this.queue.enqueue('post', shortcode,limit);
-  }
-
-  @Get('reels/:shortcode')
-  @HttpCode(202)
-  reel(@Param('shortcode') shortcode: string, @Query('limit') limit: string | undefined, @Headers('x-api-key') key?: string) {
-    this.authorize(key);
-    return this.queue.enqueue('reel', shortcode,limit);
-  }
-
-  @Get('posts/:shortcode/comments')
-  @HttpCode(202)
-  comments(@Param('shortcode') shortcode: string, @Query('limit') limit: string | undefined, @Headers('x-api-key') key?: string) {
-    this.authorize(key);
-    return this.queue.enqueue('comments', shortcode, limit);
-  }
-
-  @Get('posts/:shortcode/likes')
-  @HttpCode(202)
-  likes(@Param('shortcode') shortcode:string,@Query('limit') limit:string|undefined,@Headers('x-api-key') key?:string) {
-    this.authorize(key);return this.queue.enqueue('likes',shortcode,limit);
-  }
-
   @Get('stored/posts/:shortcode')
   async storedPost(@Param('shortcode') shortcode:string,@Headers('x-api-key') key?:string) {
     this.authorize(key);const post=await this.database.mediaSnapshot(validateShortcode(shortcode));
@@ -141,110 +87,87 @@ export class AppController {
 
   @Get('monitors/accounts')
   monitoredAccounts(@Headers('x-api-key') key?:string) {this.authorize(key);return this.monitoring.accounts();}
+
   @Get('registered-profiles')
   registeredProfiles(@Headers('x-api-key') key?: string) { this.authorize(key); return this.monitoring.registeredProfiles(); }
-  @Post('registered-profiles')
-  registerProfile(@Body() body: unknown, @Headers('x-api-key') key?: string) {
-    this.authorize(key); return this.monitoring.registerProfile(body);
-  }
-  @Delete('registered-profiles/:username')
-  removeRegisteredProfile(@Param('username') username: string, @Headers('x-api-key') key?: string) {
-    this.authorize(key); return this.monitoring.removeRegisteredProfile(username);
-  }
+
   @Get('registered-profiles/:username')
   registeredProfile(@Param('username') username: string, @Headers('x-api-key') key?: string) {
     this.authorize(key); return this.monitoring.registeredProfile(username);
   }
+
   @Get('registered-profiles/:username/analysis')
   registeredProfileAnalysis(@Param('username') username: string, @Headers('x-api-key') key?: string) {
-    this.authorize(key); return this.jev.getAnalysis(username);
+    this.authorize(key); return this.database.models.analyses.findOne({ _id: `instagram:${validateUsername(username)}` }, { status: 1, model: 1, answers: 1, analyzedAt: 1 }).lean();
   }
-  @Post('registered-profiles/:username/analyze')
-  async analyzeRegisteredProfile(@Param('username') username: string, @Headers('x-api-key') key?: string) {
-    this.authorize(key);
-    const name = validateUsername(username);
-    const registered = await this.database.collection<{ _id: string }>('registered_profiles')
-      .findOne({ _id: `instagram:${name}`, enabled: true }, { projection: { _id: 1 } });
-    if (!registered) throw new NotFoundException('Registered profile not found');
-    return this.queue.enqueue('analysis', name, undefined, 'manual');
-  }
-  @Post('monitors/accounts')
-  saveAccount(@Body() body:unknown,@Headers('x-api-key') key?:string) {this.authorize(key);return this.monitoring.saveAccount(body);}
-  @Delete('monitors/accounts/:id')
-  disableAccount(@Param('id') id:string,@Headers('x-api-key') key?:string) {this.authorize(key);return this.monitoring.disableAccount(id);}
+
   @Get('monitors/accounts/:id/posts')
   accountPosts(@Param('id') id:string,@Query('limit') limit:string|undefined,@Headers('x-api-key') key?:string) {this.authorize(key);return this.monitoring.accountPosts(id,limit);}
+
   @Get('monitors/accounts/:id/comments')
   accountComments(@Param('id') id:string,@Query('limit') limit:string|undefined,@Query('offset') offset:string|undefined,@Headers('x-api-key') key?:string) {this.authorize(key);return this.monitoring.monitorComments('profile',id,limit,offset);}
-  @Post('monitors/accounts/:id/refresh-network')
-  refreshNetwork(@Param('id') id:string,@Headers('x-api-key') key?:string) {this.authorize(key);return this.monitoring.refreshRelationships(id);}
+
   @Get('monitors/accounts/:id/relationships')
   relationships(@Param('id') id:string,@Query('direction') direction:string,@Query('limit') limit:string|undefined,@Query('offset') offset:string|undefined,@Headers('x-api-key') key?:string) {
     this.authorize(key);return this.monitoring.relationships(id,direction,limit,offset);
   }
+
   @Get('monitors/accounts/:id/relationship-snapshots')
   relationshipSnapshots(@Param('id') id:string,@Query('direction') direction:string,@Query('limit') limit:string|undefined,@Headers('x-api-key') key?:string) {
     this.authorize(key);return this.monitoring.relationshipSnapshots(id,direction,limit);
   }
+
   @Get('monitors/accounts/:id/relationship-snapshots/compare')
   compareRelationshipSnapshots(@Param('id') id:string,@Query('direction') direction:string,@Query('from') from:string,@Query('to') to:string,@Headers('x-api-key') key?:string) {
     this.authorize(key);return this.monitoring.compareRelationshipSnapshots(id,direction,from,to);
   }
+
   @Get('monitors/accounts/:id/common/:otherId')
   commonRelationships(@Param('id') id:string,@Param('otherId') otherId:string,@Query('direction') direction:string,@Query('limit') limit:string|undefined,@Headers('x-api-key') key?:string) {
     this.authorize(key);return this.monitoring.commonRelationships(id,otherId,direction,limit);
   }
+
   @Get('monitors/terms')
   monitoredTerms(@Headers('x-api-key') key?:string) {this.authorize(key);return this.monitoring.terms();}
-  @Post('monitors/terms')
-  saveTerm(@Body() body:unknown,@Headers('x-api-key') key?:string) {this.authorize(key);return this.monitoring.saveTerm(body);}
-  @Delete('monitors/terms/:id')
-  disableTerm(@Param('id') id:string,@Headers('x-api-key') key?:string) {this.authorize(key);return this.monitoring.disableTerm(id);}
+
   @Get('monitors/terms/:id/posts')
   termPosts(@Param('id') id:string,@Query('limit') limit:string|undefined,@Headers('x-api-key') key?:string) {this.authorize(key);return this.monitoring.termPosts(id,limit);}
+
   @Get('monitors/terms/:id/comments')
   termComments(@Param('id') id:string,@Query('limit') limit:string|undefined,@Query('offset') offset:string|undefined,@Headers('x-api-key') key?:string) {this.authorize(key);return this.monitoring.monitorComments('term',id,limit,offset);}
+
   @Get('monitors/hashtags')
   hashtags(@Headers('x-api-key') key?:string) {this.authorize(key);return this.monitoring.hashtags();}
-  @Post('monitors/hashtags')
-  saveHashtag(@Body() body:unknown,@Headers('x-api-key') key?:string) {this.authorize(key);return this.monitoring.saveHashtag(body);}
-  @Delete('monitors/hashtags/:id')
-  disableHashtag(@Param('id') id:string,@Headers('x-api-key') key?:string) {this.authorize(key);return this.monitoring.disableTerm(id);}
+
   @Get('monitors/hashtags/:id/comments')
   hashtagComments(@Param('id') id:string,@Query('limit') limit:string|undefined,@Query('offset') offset:string|undefined,@Headers('x-api-key') key?:string) {this.authorize(key);return this.monitoring.monitorComments('term',id,limit,offset);}
+
   @Get('monitors/hashtags/:id/posts')
   hashtagPosts(@Param('id') id:string,@Query('limit') limit:string|undefined,@Headers('x-api-key') key?:string) {this.authorize(key);return this.monitoring.termPosts(id,limit);}
+
   @Get('monitors/geography')
   async geographyPolicy(@Headers('x-api-key') key?:string) {
     this.authorize(key);return this.database.geographyPolicy();
   }
+
   @Get('monitors/feed')
   monitoredFeed(@Headers('x-api-key') key?:string) {this.authorize(key);return this.monitoring.feed();}
-  @Post('monitors/feed')
-  saveFeedMonitor(@Body() body:unknown,@Headers('x-api-key') key?:string) {this.authorize(key);return this.monitoring.saveFeed(body);}
 
   @Get('jobs')
   jobs(@Headers('x-api-key') key?: string) {
     this.authorize(key);
-    return this.queue.list();
+    return this.database.collection('jobs').find().sort({ created_at: -1 }).limit(100).toArray();
   }
 
   @Get('jobs/:id')
   job(@Param('id') id: string, @Headers('x-api-key') key?: string) {
     this.authorize(key);
-    return this.queue.get(id);
-  }
-
-  @Post('jobs/:id/retry')
-  @HttpCode(202)
-  retry(@Param('id') id: string, @Headers('x-api-key') key?: string) {
-    this.authorize(key);
-    return this.queue.retry(id);
+    return this.storedJob(id);
   }
 
   @Get('collections')
   snapshots(@Headers('x-api-key') key?: string) {
     this.authorize(key);
-    return this.collection.snapshots();
+    return this.database.profiles();
   }
 }

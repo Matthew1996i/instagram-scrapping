@@ -1,0 +1,18 @@
+# Standalone API; MongoDB is supplied through .env.
+services:
+  instagram-api:
+    build: .
+    init: true
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      PORT: 3000
+      OTEL_SERVICE_NAME: instagram-api
+      LOG_DIR: /app/data/logs
+    ports: ["127.0.0.1:${API_PORT:-3000}:3000"]
+    volumes: ["./data/logs:/app/data/logs"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

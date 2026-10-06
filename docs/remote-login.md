@@ -3,10 +3,10 @@
 Cada conta reaproveita seu perfil persistente. A conta principal mantém o caminho
 existente; as adicionais ficam em `AUTOMATION_PROFILE_DIR/accounts/<hash>` dentro
 do mesmo volume Docker. Cookies exportados são restaurados apenas se não houver
-sessão válida no perfil ou após `POST /session/reload` explícito.
+sessão válida no perfil após reiniciar o scraper.
 
 Se um perfil antigo estiver disponível no caminho irmão `browser-profile-login-<hash>`,
-a API copia o diretório fechado para o novo local e preserva o original. Ela recusa
+o scraper copia o diretório fechado para o novo local e preserva o original. Ela recusa
 copiar um perfil com `SingletonLock`; encerre o navegador antes de migrar. Antes de
 substituir um contêiner antigo, preserve seus diretórios adicionais com `docker cp`:
 eles não estavam no volume. Não apague o contêiner antigo até verificar o backup.
@@ -22,7 +22,7 @@ umask 077
 openssl rand -hex 4 > data/remote-auth.password
 # UID do pwuser na imagem Playwright utilizada (preservando modo 600).
 sudo chown 1001:1001 data/remote-auth.password
-docker compose -f compose.vps.yaml -f compose.auth.yaml up -d --build instagram-api
+docker compose -f compose.vps.yaml -f compose.auth.yaml up -d --build instagram-scraper
 ```
 
 Guarde a senha gerada em seu gerenciador; não a publique em logs, Git ou tickets.
@@ -40,32 +40,24 @@ o navegador que executa na VPS, usando o mesmo perfil e a mesma conexão da cole
 
 ## Autenticar somente a conta necessária
 
-Na VPS, selecione o índice da conta no `.env` (exemplo: terceira conta):
+O scraper não possui rotas de sessão. Para recuperar uma conta, pare a coleta e
+execute o CLI no mesmo volume persistente (exemplo: terceira conta):
 
 ```sh
-docker compose -f compose.vps.yaml -f compose.auth.yaml exec instagram-api npm run login:remote -- 3
+docker compose -f compose.vps.yaml -f compose.auth.yaml stop instagram-scraper
+docker compose -f compose.vps.yaml -f compose.auth.yaml run --rm --no-deps -e SCRAPER_LOGIN_INDEX=3 instagram-scraper
+docker compose -f compose.vps.yaml -f compose.auth.yaml up -d instagram-scraper
 ```
 
-Esse comando chama a rota administrativa autenticada `POST /session/login`, com
-`{"login":3}`. A API retorna HTTP 202 e abre a recuperação assim que terminar a
-operação atual dessa conta. Requisições repetidas reutilizam a recuperação pendente.
-As outras contas continuam processando; as tarefas dessa conta aguardam.
+O CLI abre o perfil da conta e aguarda até dez minutos pelo login na console já
+configurada. Para publicar a porta da console durante `run`, acrescente
+`--service-ports` (após parar o container). A sessão só é salva após validação.
+O lock do volume impede abrir o mesmo perfil em dois processos simultaneamente.
+Consulte `manual_login_waiting`, `manual_login_completed` e `manual_login_failed`
+nos logs. A API de consulta continua disponível durante a recuperação.
 
-Conclua o login/código no navegador remoto. A API aguarda até dez minutos, valida
-a página inicial e salva a sessão automaticamente. Não é necessário recarregar a
-API. `GET /session` informa `manualLogin.state` (`queued`, `waiting`, `completed`
-ou `failed`) sem divulgar senhas/cookies. Consulte os eventos `manual_login_waiting`,
-`manual_login_completed` e `authentication_failed` nos logs administrativos.
-
-Uma verificação detectada pelo login automático deixa sua página aberta. A recuperação
-reutiliza essa página, evitando reenviar a senha. Uma conta já conhecida precisa
-manter o mesmo `ds_user_id`. No primeiro login, confirme que entrou na conta escolhida.
-Expiração, cancelamento ou falha não substituem o último snapshot autenticado. Uma
-recuperação manual não remove cooldown de 429. Sessões podem ser revogadas pelo
-Instagram; persistência não garante autenticação permanente.
-
-Para desenvolvimento local com navegador visível, use `npm run login:remote -- 3`;
-o script usa `PORT` ou 3004. Não depende de noVNC localmente.
+Localmente, com a coleta parada, execute `npm --prefix scraper run build` e
+`npm --prefix scraper run login:remote -- 3`; o navegador abre na máquina local. O CLI não usa API_KEY.
 
 ## Publicações sem progresso
 

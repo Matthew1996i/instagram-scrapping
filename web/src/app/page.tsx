@@ -1,6 +1,4 @@
-import { AddProfileForm } from '@/components/profiles/add-profile-form';
 import { ProfileCard } from '@/components/profiles/profile-card';
-import { Card } from '@/components/ui/card';
 import { listProfiles } from '@/services/profiles/profiles.service';
 
 export const dynamic = 'force-dynamic';
@@ -16,16 +14,12 @@ export default async function Home() {
       </div>
       <span className="text-sm tabular-nums text-[#a4aabb]">{profiles.length} cadastrado{profiles.length === 1 ? '' : 's'}</span>
     </header>
-    <Card className="mb-9 gap-0 rounded-[5px] border border-[#303544] bg-[#1b1e2b] py-5 shadow-none ring-0">
-      <div className="px-5 text-sm font-semibold text-[#f5f6fa]">Adicionar perfil</div>
-      <AddProfileForm />
-    </Card>
     <section aria-label="Perfis cadastrados">
       <div className="mb-4 text-xs font-semibold uppercase tracking-[.12em] text-[#a4aabb]">Perfis cadastrados</div>
       <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,240px),1fr))] items-stretch gap-3">
         {profiles.map(profile => <ProfileCard key={profile.username} profile={profile} />)}
       </div>
-      {profiles.length === 0 && <p className="py-8 text-sm text-[#a4aabb]">Adicione um perfil para começar a acompanhar sua evolução.</p>}
+      {profiles.length === 0 && <p className="py-8 text-sm text-[#a4aabb]">Nenhum perfil monitorado disponível.</p>}
     </section>
   </div>;
 }
