@@ -1,5 +1,10 @@
 local.file_match "api" {
-  path_targets = [{"__path__" = "/var/log/instagram/*.log", "service" = "instagram-api"}]
+  path_targets = [
+    {"__path__" = "/var/log/instagram/api*.log", "service" = "instagram-api"},
+    {"__path__" = "/var/log/instagram/scraper*.log", "service" = "instagram-scraper"},
+    {"__path__" = "/var/log/instagram-api/api*.log", "service" = "instagram-api"},
+    {"__path__" = "/var/log/instagram-scraper/scraper*.log", "service" = "instagram-scraper"},
+  ]
   sync_period = "5s"
 }
 
@@ -10,10 +15,10 @@ loki.source.file "api" {
 
 loki.process "api" {
   stage.json {
-    expressions = {level = "level", component = "component", timestamp = "time"}
+    expressions = {level = "level", component = "component", timestamp = "time", service = "service"}
   }
   stage.labels {
-    values = {level = "", component = ""}
+    values = {level = "", component = "", service = "", service_name = "service"}
   }
   stage.timestamp {
     source = "timestamp"

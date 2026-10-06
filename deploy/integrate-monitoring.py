@@ -59,8 +59,10 @@ for name,uid,kind,url in [('Instagram Loki','instagram-loki','loki','http://inst
   with dst.open('a') as handle:
    handle.write('    jsonData:\n      tracesToLogsV2:\n        datasourceUid: instagram-loki\n        tags:\n          - key: service.name\n            value: service_name\n        spanStartTimeShift: -1m\n        spanEndTimeShift: 1m\n        filterByTraceID: false\n        filterBySpanID: false\n      nodeGraph:\n        enabled: true\n')
  dst.chmod(0o644)
-dashboard=json.loads((root/'observability/grafana/dashboards/instagram.json').read_text().replace('instagram-prometheus','prometheus'))
-(monitor/'dashboards/instagram.json').write_text(json.dumps(dashboard));(monitor/'dashboards/instagram.json').chmod(0o644)
+for source in (root/'observability/grafana/dashboards').glob('*.json'):
+ dashboard=json.loads(source.read_text().replace('instagram-prometheus','prometheus'))
+ destination=monitor/'dashboards'/source.name
+ destination.write_text(json.dumps(dashboard));destination.chmod(0o644)
 subprocess.run(['docker','kill','--signal','HUP',prometheus],check=True,stdout=subprocess.DEVNULL)
 subprocess.run(['docker','restart',grafana],check=True,stdout=subprocess.DEVNULL)
 print('Existing Grafana and Prometheus integrated; original monitoring targets preserved.')

@@ -9,6 +9,8 @@ datasources:
     jsonData:
       tracesToLogsV2:
         datasourceUid: instagram-loki
-        tags: [service.name]
+        tags:
+          - key: service.name
+            value: service_name
         filterByTraceID: false
         filterBySpanID: false

@@ -1,0 +1,204 @@
+{
+  "id": null,
+  "uid": "instagram-scraper-logs",
+  "title": "Instagram Scraper — logs",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "refresh": "5s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "tags": [
+    "instagram",
+    "logs",
+    "metrics",
+    "operations"
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "level",
+        "label": "Nível",
+        "type": "custom",
+        "query": "info,warn,error,fatal,debug",
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        }
+      },
+      {
+        "name": "job",
+        "label": "Job ou requisição",
+        "type": "textbox",
+        "current": {
+          "text": "",
+          "value": ""
+        }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Eventos por nível",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 7
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "instagram-loki"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (level) (count_over_time({service=\"instagram-scraper\"}[1m]))",
+          "legendFormat": "{{level}}"
+        }
+      ],
+      "description": "Quantidade de linhas de log por minuto. Não representa requisições ao Instagram nem postagens únicas."
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Capturas persistidas e trabalhos concluídos",
+      "description": "capture_committed confirma transação no banco; job_completed confirma conclusão. Inclui observações repetidas, não apenas novos registros.",
+      "gridPos": {
+        "x": 0,
+        "y": 7,
+        "w": 24,
+        "h": 7
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "instagram-loki"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (event) (count_over_time({service=\"instagram-scraper\"} | json | event=~\"capture_committed|job_completed\" [1m]))",
+          "legendFormat": "{{event}}"
+        }
+      ]
+    },
+    {
+      "id": 20,
+      "type": "logs",
+      "title": "Scraper — coletas, filas e erros",
+      "gridPos": {
+        "x": 0,
+        "y": 14,
+        "w": 24,
+        "h": 18
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "instagram-loki"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{service=\"instagram-scraper\",level=~\"$level\"} |= \"$job\" | json"
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "showLabels": false,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending",
+        "enableLogDetails": true
+      },
+      "description": "Logs do microserviço de scraping, filtrados por nível e texto."
+    },
+    {
+      "id": 17,
+      "type": "timeseries",
+      "title": "Bloqueios do Instagram por conta",
+      "description": "Conta apenas limites reais detectados (HTTP 429/403 ou erro instagram_rate_limited). Falhas de navegação aparecem no painel de logs abaixo.",
+      "gridPos": {
+        "x": 0,
+        "y": 32,
+        "w": 24,
+        "h": 8
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "instagram-loki"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (account) (count_over_time({service=\"instagram-scraper\"} | json | event=\"instagram_block_detected\" [5m]))",
+          "legendFormat": "{{account}}"
+        }
+      ]
+    },
+    {
+      "id": 18,
+      "type": "timeseries",
+      "title": "Métricas e avanço da descoberta",
+      "description": "Eventos de métricas capturadas e varreduras de perfil concluídas parcialmente.",
+      "gridPos": {
+        "x": 0,
+        "y": 40,
+        "w": 24,
+        "h": 8
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "instagram-loki"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (account, event) (count_over_time({service=\"instagram-scraper\"} | json | event=~\"profile_metric_collected|profile_discovery_continues\" [5m]))",
+          "legendFormat": "{{account}} {{event}}"
+        }
+      ]
+    },
+    {
+      "id": 19,
+      "type": "logs",
+      "title": "Bloqueios, retomadas e métricas por conta",
+      "description": "Mostra retryAt, duração da pausa, conta, publicações descobertas e medições. Use o filtro acima para localizar uma conta.",
+      "gridPos": {
+        "x": 0,
+        "y": 48,
+        "w": 24,
+        "h": 12
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "instagram-loki"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{service=\"instagram-scraper\"} |= \"$job\" | json | event=~\"instagram_block_detected|instagram_retry_resumed|instagram_request_error|instagram_http_error|instagram_http_request|publication_mapping_progress|profile_discovery_continues|profile_metric_collected|job_retry_scheduled\""
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "showLabels": false,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending",
+        "enableLogDetails": true
+      }
+    }
+  ],
+  "links": [
+    {
+      "title": "Operações",
+      "type": "link",
+      "url": "/d/instagram-api",
+      "targetBlank": false
+    }
+  ]
+}

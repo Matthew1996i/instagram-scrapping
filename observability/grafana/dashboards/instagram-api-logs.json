@@ -1,0 +1,106 @@
+{
+  "id": null,
+  "uid": "instagram-api-logs",
+  "title": "Instagram API — logs",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "refresh": "5s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "tags": [
+    "instagram",
+    "logs",
+    "metrics",
+    "operations"
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "level",
+        "label": "Nível",
+        "type": "custom",
+        "query": "info,warn,error,fatal,debug",
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        }
+      },
+      {
+        "name": "job",
+        "label": "Job ou requisição",
+        "type": "textbox",
+        "current": {
+          "text": "",
+          "value": ""
+        }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Eventos por nível",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 7
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "instagram-loki"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (level) (count_over_time({service=\"instagram-api\"}[1m]))",
+          "legendFormat": "{{level}}"
+        }
+      ],
+      "description": "Quantidade de linhas de log por minuto. Não representa requisições ao Instagram nem postagens únicas."
+    },
+    {
+      "id": 2,
+      "type": "logs",
+      "title": "API — requisições e erros",
+      "gridPos": {
+        "x": 0,
+        "y": 7,
+        "w": 24,
+        "h": 18
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "instagram-loki"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{service=\"instagram-api\",level=~\"$level\"} |= \"$job\" | json"
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "showLabels": false,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending",
+        "enableLogDetails": true
+      },
+      "description": "Logs do processo HTTP da API, filtrados por nível e texto."
+    }
+  ],
+  "links": [
+    {
+      "title": "Operações",
+      "type": "link",
+      "url": "/d/instagram-api",
+      "targetBlank": false
+    }
+  ]
+}
