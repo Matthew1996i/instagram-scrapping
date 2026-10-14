@@ -69,7 +69,18 @@ test('reset link is single-use, expiring, replaces prior links and revokes all e
 });
 test('invalid registrations and unavailable mail configuration are explicit errors', async () => {
   const service = new IdentityService(new MemoryStore());
-  for (const value of [null, [], { ...input, name: '' }, { ...input, password: 'short' }, { ...input, email: 'invalid' }])
+  for (const value of [null, [], { ...input, name: '' }, { ...input, password: '' }, { ...input, email: 'invalid' }])
     await assert.rejects(service.register(value), rejectsStatus(400));
   await assert.rejects(service.forgotPassword({ email: input.email }), rejectsStatus(503));
+});
+
+test('simple passwords work in registration, login and password reset', async () => {
+  const store = new MemoryStore(); let token = '';
+  const service = new IdentityService(store, Date.now, async (_email, value) => { token = value; });
+  const session = await service.register({ ...input, password: 'a' });
+  assert.equal((await service.login({ ...input, password: 'a' })).user.id, session.user.id);
+  await service.forgotPassword({ email: input.email });
+  await service.resetPassword({ token, password: '123' });
+  assert.equal((await service.login({ ...input, password: '123' })).user.id, session.user.id);
+  await assert.rejects(service.login({ ...input, password: 'a' }), rejectsStatus(401));
 });

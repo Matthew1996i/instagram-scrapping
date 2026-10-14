@@ -5,10 +5,11 @@ import { validateAuth } from '@/services/auth/auth.validation';
 import { submitAuth } from '@/services/auth/auth.actions';
 import type { AuthMode, AuthState } from '@/services/auth/auth.types';
 
-export function useAuthForm(mode: AuthMode) {
+export const useAuthForm = (mode: AuthMode) => {
   const [state, action, pending] = useActionState(submitAuth.bind(null, mode), {} as AuthState);
   const [showPassword, setShowPassword] = useState(false), [token, setToken] = useState('');
-  const [values, setValues] = useState<Record<string, string>>({ password: '', confirmPassword: '' });
+  const [invitedEmail, setInvitedEmail] = useState('');
+  useEffect(() => { if (mode === 'login' || mode === 'register') setInvitedEmail(sessionStorage.getItem('lince_invitation_email') || ''); }, [mode]);
   const [clientErrors, setClientErrors] = useState<Record<string, string>>({});
   const { message } = App.useApp();
   useEffect(() => {
@@ -16,7 +17,7 @@ export function useAuthForm(mode: AuthMode) {
     if (state.message) void message.success({ key: 'auth-response', content: state.message, duration: 6 });
   }, [state, message]);
   const onChange = (event: ChangeEvent<HTMLInputElement>) => {
-    const { name, value } = event.target; setValues(previous => ({ ...previous, [name]: value }));
+    const { name } = event.target;
     setClientErrors(previous => ({ ...previous, [name]: '' }));
   };
   const onSubmit = (event: FormEvent<HTMLFormElement>) => {
@@ -33,6 +34,6 @@ export function useAuthForm(mode: AuthMode) {
       }
     }
   }, [mode]);
-  return { state, action, pending, showPassword, togglePassword: () => setShowPassword(value => !value), token,
-    values, onChange, onSubmit, fieldErrors: { ...state.fieldErrors, ...clientErrors } };
-}
+  return { invitedEmail, state, action, pending, showPassword, togglePassword: () => setShowPassword(value => !value), token,
+    onChange, onSubmit, fieldErrors: { ...state.fieldErrors, ...clientErrors } };
+};

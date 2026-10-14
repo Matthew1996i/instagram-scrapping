@@ -31,10 +31,6 @@ export async function verifyPassword(password: string, encoded: string) {
 export const tokenDigest = (token: string) => createHash('sha256').update(token).digest('hex');
 export const publicUser = (user: User) => ({ id: user._id, email: user.email, name: user.name });
 export const sessionSeconds = 8 * 60 * 60;
-export function requireNewPassword(password: string) {
-  if (!/\p{Lu}/u.test(password) || !/\p{Ll}/u.test(password) || !/\p{Nd}/u.test(password) || !/[^\p{L}\p{N}\s]/u.test(password))
-    throw new IdentityError(400, 'Inclua uma letra maiúscula, uma minúscula, um número e um símbolo na senha.');
-}
 export class IdentityService {
   private readonly dummyHash = hashPassword(randomBytes(32).toString('hex'));
   constructor(private readonly store: IdentityStore, private readonly now = Date.now,
@@ -43,8 +39,9 @@ export class IdentityService {
     const input = body && typeof body === 'object' && !Array.isArray(body) ? body as Record<string, unknown> : {};
     const email = typeof input.email === 'string' ? input.email.trim().toLowerCase() : '';
     const password = typeof input.password === 'string' ? input.password : '';
-    if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length < 12 || password.length > 128)
-      throw new IdentityError(400, 'Informe um e-mail válido e uma senha de 12 a 128 caracteres.');
+    if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
+      throw new IdentityError(400, 'Informe um e-mail válido.');
+    if (!password.length) throw new IdentityError(400, 'Informe sua senha.');
     return { email, password, name: input.name };
   }
   async limit(ip: string, email?: string, maximum = 30) {
@@ -59,7 +56,6 @@ export class IdentityService {
   }
   async register(body: unknown) {
     const { email, password, name } = this.credentials(body);
-    requireNewPassword(password);
     if (typeof name !== 'string' || !name.trim() || name.trim().length > 100) throw new IdentityError(400, 'Informe seu nome (até 100 caracteres).');
     const user: User = { _id: randomUUID(), email, name: name.trim(), passwordHash: await hashPassword(password), createdAt: new Date(this.now()) };
     if (!await this.store.createUser(user)) throw new IdentityError(409, 'Não foi possível criar a conta com esses dados.');
@@ -95,13 +91,12 @@ export class IdentityService {
       try { await this.sendReset(user.email, token); }
       catch { console.error('IAM recovery email delivery failed'); }
     }
-    return { message: 'Se esse e-mail estiver cadastrado, você receberá as instruções para recuperar a senha.' };
+    return { message: 'E-mail de recuperação enviado. Verifique sua caixa de entrada.' };
   }
   async resetPassword(body: unknown) {
     const input = body && typeof body === 'object' ? body as Record<string, unknown> : {};
-    if (typeof input.token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(input.token) || typeof input.password !== 'string' || input.password.length < 12 || input.password.length > 128)
-      throw new IdentityError(400, 'Informe uma senha de 12 a 128 caracteres e um link válido.');
-    requireNewPassword(input.password);
+    if (typeof input.token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(input.token) || typeof input.password !== 'string' || input.password.length === 0)
+      throw new IdentityError(400, 'Informe uma senha e um link válido.');
     if (!await this.store.resetPassword(tokenDigest(input.token), await hashPassword(input.password), new Date(this.now())))
       throw new IdentityError(400, 'Link inválido ou expirado. Solicite um novo link.');
     return { message: 'Senha atualizada. Entre com sua nova senha.' };
