@@ -92,7 +92,8 @@ export class MonitoringReadService {
       isDeleted: post.isDeleted === true, deletedAt: post.deletedAt ?? null,
       preview: post.preview ?? null,
       collectedCommentCount: collectedComments.get(post.shortcode) ?? 0,
-      readyForDisplay: publicationVisible(post), mappingCheckpoint: post.mappingCheckpoint ?? null,
+      readyForDisplay: publicationVisible(post),
+      collectionComplete: post.coverage?.comments?.status === 'complete' && post.coverage?.replies?.status === 'complete', mappingCheckpoint: post.mappingCheckpoint ?? null,
       metricsHistory: post.metricsHistory ?? [],
     })), analysis };
   }

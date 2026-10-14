@@ -12,4 +12,7 @@ async function bootstrap(): Promise<void> {
 void bootstrap().catch(error => {
   logger().fatal({ event: 'startup_failed', error }, 'startup_failed');
   process.exitCode = 1;
+  // Failed bootstrap can leave Mongo/Redis handles open without shutdown hooks.
+  // Allow the fatal log to drain, then let Docker's restart policy recover.
+  setTimeout(() => process.exit(1), 1000);
 });

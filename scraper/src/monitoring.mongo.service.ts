@@ -1,5 +1,5 @@
-import { BadRequestException, Injectable, NotFoundException, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
-import { randomUUID } from 'node:crypto';
+import { BadRequestException, ConflictException, Injectable, NotFoundException, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
+import { createHash, randomUUID } from 'node:crypto';
 import type { Document } from 'mongodb';
 import { MongoDatabaseService } from './database.mongo.service';
 import { MonitoringReadService } from './monitoring-read.service';
@@ -10,6 +10,7 @@ import { monitoringInput } from './monitoring-input';
 import { profileRegistration } from './profile-registration';
 import { dedicatedMetricFilter, metricCollectionDue, nextMetricAt } from './profile-metrics';
 import { logger } from './logging';
+import { ScrapingEventsService } from './scraping-events.service';
 
 type Monitor = Document & { _id: string; id: string; kind: 'profile' | 'term' | 'feed'; enabled: boolean;
   username?: string; term?: string; normalized_term?: string; search_type?: string;
@@ -18,13 +19,19 @@ type Monitor = Document & { _id: string; id: string; kind: 'profile' | 'term' | 
   matched_posts?: number; url?: string };
 const iso = () => new Date().toISOString();
 const next = (seconds: number) => new Date(Date.now() + seconds * 1000).toISOString();
+const scheduleEventId = (slot: string, stage: string) => {
+  const hash = createHash('sha256').update(`${slot}:${stage}`).digest('hex');
+  return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-${hash.slice(12, 16)}-${hash.slice(16, 20)}-${hash.slice(20, 32)}` as const;
+};
 
 @Injectable()
 export class MongoMonitoringService extends MonitoringReadService implements OnApplicationBootstrap, OnModuleDestroy {
   private timer?: NodeJS.Timeout;
   private active?: Promise<void>;
+  private readonly schedulingOwner = randomUUID();
   private readonly log = logger().child({ component: 'monitoring' });
-  constructor(database: MongoDatabaseService, private readonly queue: MongoQueueService) { super(database); }
+  constructor(database: MongoDatabaseService, private readonly queue: MongoQueueService,
+    private readonly events: ScrapingEventsService) { super(database); }
 
   async onApplicationBootstrap() {
     if (process.env.COLLECTION_ENABLED === 'false') return;
@@ -55,19 +62,40 @@ export class MongoMonitoringService extends MonitoringReadService implements OnA
       .sort({ next_run_at: 1 }).limit(100).lean();
     for (const profile of registered) {
       const username = String(profile.username);
+      const metadata = await this.database.collection('profiles').findOne({ _id: username } as any,
+        { projection: { profileMappedAt: 1 } });
+      // InitialProfileService reads new registrations directly, without creating a job.
+      if (!metadata?.profileMappedAt) continue;
       const latestMetric = await this.database.models.metrics.findOne(dedicatedMetricFilter(username))
         .sort({ capturedAt: -1 }).lean();
       const due = metricCollectionDue(latestMetric?.capturedAt);
+      const at = iso();
+      const generation = (profile as Document).initial_message_id;
+      const claim = await this.registrations.updateOne({ _id: profile._id, enabled: true,
+        next_run_at: profile.next_run_at, initial_message_id: generation ?? { $exists: false },
+        $or: [{ scheduling_lease_until: { $exists: false } }, { scheduling_lease_until: { $lte: at } }],
+      }, { $set: { scheduling_owner: this.schedulingOwner, scheduling_lease_until: next(90) } });
+      if (!claim.modifiedCount) continue;
       const ageMs = latestMetric?.capturedAt ? Date.now() - Date.parse(latestMetric.capturedAt) : null;
       if (ageMs === null || ageMs > 2 * 3600_000)
         this.log.warn({ event: 'profile_metrics_stale', username, lastCapturedAt: latestMetric?.capturedAt ?? null,
           ageSeconds: ageMs === null ? null : Math.floor(ageMs / 1000) }, 'profile_metrics_stale');
-      if (due)
-        await this.queue.enqueue('metrics', username);
-      // A completed discovery is only a checkpoint. New publications can appear later.
-      await this.queue.enqueue('profile', username, String(profileLimit));
-      await this.registrations.updateOne({ _id: profile._id, next_run_at: profile.next_run_at },
-        { $set: { next_run_at: due ? next(3600) : nextMetricAt(latestMetric?.capturedAt) } });
+      const claimFilter = { _id: profile._id, scheduling_owner: this.schedulingOwner,
+        next_run_at: profile.next_run_at, initial_message_id: generation ?? { $exists: false } };
+      // Reuse IDs after a crash between emissions: the outbox and jobs are idempotent.
+      const slot = `schedule:${username}:${generation ?? 'legacy'}:${profile.next_run_at}`;
+      try {
+        if (due) await this.events.emit({ type: 'metrics.requested', username, limit: 50 }, scheduleEventId(slot, 'metrics'));
+        // A completed discovery is only a checkpoint. New publications can appear later.
+        await this.events.emit({ type: 'profile.refresh_requested', username, limit: profileLimit }, scheduleEventId(slot, 'discovery'));
+        await this.registrations.updateOne({ ...claimFilter, enabled: true },
+          { $set: { next_run_at: due ? next(3600) : nextMetricAt(latestMetric?.capturedAt) },
+            $unset: { scheduling_owner: '', scheduling_lease_until: '' } });
+      } catch (error) {
+        await this.registrations.updateOne(claimFilter,
+          { $unset: { scheduling_owner: '', scheduling_lease_until: '' } });
+        throw error;
+      }
     }
     for (const username of (process.env.MONITOR_PROFILES || '').split(',').map(x => x.trim()).filter(Boolean))
       await this.storeAccount(validateUsername(username), true, Math.max(60, interval), 50, false);
@@ -79,7 +107,15 @@ export class MongoMonitoringService extends MonitoringReadService implements OnA
       .sort({ next_run_at: 1 }).limit(100).toArray();
     for (const monitor of due) {
       if (monitor.kind === 'profile' && monitor.username) {
-        await this.queue.enqueue('profile', monitor.username, String(monitor.item_limit));
+        const registered = await this.registrations.findOne({ _id: `instagram:${monitor.username}` }).lean();
+        const shared = Boolean((registered as Document | null)?.subscription_managed);
+        if (shared && !registered?.enabled) continue;
+        const metadata = registered?.enabled ? await this.database.collection('profiles')
+          .findOne({ _id: monitor.username } as any, { projection: { profileMappedAt: 1 } }) : null;
+        if (registered?.enabled && !metadata?.profileMappedAt) continue;
+        // Shared registrations own discovery and metrics above. Their monitor is
+        // retained for API reads and optional relationship observation only.
+        if (!shared) await this.queue.enqueue('profile', monitor.username, String(monitor.item_limit));
         if (monitor.observeFollowers) {
           const snapshots = await this.database.collection('social_snapshots').find({ profile: monitor.username },
             { projection: { capturedAt: 1 } }).toArray();
@@ -98,8 +134,13 @@ export class MongoMonitoringService extends MonitoringReadService implements OnA
 
   async removeRegisteredProfile(username: string) {
     const name = validateUsername(username);
-    const removed = await this.registrations.deleteOne({ _id: `instagram:${name}` });
-    if (!removed.deletedCount) throw new NotFoundException('Registered profile not found');
+    await this.requireUnmanagedProfile(name);
+    const removed = await this.registrations.updateOne({ _id: `instagram:${name}`, subscription_managed: { $ne: true } },
+      { $set: { enabled: false, updated_at: iso() } });
+    if (!removed.matchedCount) {
+      await this.requireUnmanagedProfile(name);
+      throw new NotFoundException('Registered profile not found');
+    }
     await this.monitors.updateOne({ _id: `profile:${name}` },
       { $set: { enabled: false, updated_at: iso() } });
     await this.queue.cancelProfileJobs(name);
@@ -107,25 +148,34 @@ export class MongoMonitoringService extends MonitoringReadService implements OnA
   }
   async registerProfile(raw: unknown) {
     const value = profileRegistration(raw);
+    await this.requireUnmanagedProfile(value.username);
     const id = `instagram:${value.username}`;
     const at = iso();
-    await this.registrations.updateOne({ _id: id }, {
-      $set: { ...value, updated_at: at },
-      $unset: { limit: '' },
-      $setOnInsert: { created_at: at, next_run_at: at },
-    }, { upsert: true });
+    try {
+      await this.registrations.updateOne({ _id: id, subscription_managed: { $ne: true } }, {
+        $set: { ...value, updated_at: at },
+        $unset: { limit: '' },
+        $setOnInsert: { created_at: at, next_run_at: at },
+      }, { upsert: true });
+    } catch (error) {
+      if ((error as { code?: number }).code === 11000)
+        throw new ConflictException('Profile registration changed; manage it through its workspace subscriptions');
+      throw error;
+    }
     if (value.enabled) {
       // A lightweight first reading must not wait for publication discovery.
-      await this.queue.enqueue('metrics', value.username);
       await this.queue.prioritizeRegisteredPosts(value.username);
       const snapshot = await this.database.models.profiles.findOne({ _id: value.username },
         { fetchedAt: 1, isPrivate: 1, isVerified: 1, counts: 1 }).lean();
-      if (!snapshot || typeof snapshot.isPrivate !== 'boolean' || typeof snapshot.isVerified !== 'boolean'
-        || typeof snapshot.counts?.followers !== 'number')
-        await this.queue.enqueue('profile', value.username, '50');
+      if (snapshot) await this.queue.enqueue('metrics', value.username);
       await this.queue.enqueueInitialAnalysis(value.username);
     }
     return this.registrations.findOne({ _id: id }).lean();
+  }
+  private async requireUnmanagedProfile(username: string) {
+    const profile = await this.registrations.findOne({ _id: `instagram:${username}` }).lean();
+    if ((profile as Document | null)?.subscription_managed)
+      throw new ConflictException('Manage this shared profile through its workspace subscriptions');
   }
   private async storeAccount(username: string, enabled: boolean, interval: number, limit: number,
     update = true, observeFollowers?: boolean) {

@@ -5,22 +5,31 @@
 O painel Next.js fica em `http://127.0.0.1:3002`. Suba somente a infraestrutura com
 `docker compose --profile containerized-app up -d --build instagram-api instagram-scraper`,
 depois rode `npm --prefix web run dev:local` para o painel local com Turbopack.
-API e scraper rodam em containers separados. MongoDB, Redis e CAPTCHA de áudio ficam no Docker.
+A API pode ficar no Docker. Para desenvolver o scraper fora do container, pare
+`instagram-scraper` e rode `npm run dev:local:scraper` na raiz; o comando reutiliza
+as sessões existentes e resolve os caminhos locais. MongoDB, Redis e CAPTCHA de áudio ficam no Docker.
 O scraper usa os perfis cadastrados no banco e `MONITOR_PROFILES` no ambiente. O cadastro
 fica em `registered_profiles`, separado das capturas em `profiles` e `posts`.
 O cadastro captura e mostra primeiro a foto, os dados públicos e a biografia do perfil.
-Perfis, descoberta, métricas e publicações são lidos no navegador Patchright autenticado,
+Perfis, descoberta e métricas do perfil continuam no navegador Patchright autenticado,
 usando os dados carregados pela página e os contadores exatos expostos no DOM.
-Comentários, respostas e curtidas usam a sessão da página para sua paginação.
-Nenhuma tarefa automática consulta o Instagram pelo cliente HTTP externo.
+Cada publicação é consultada por GraphQL no cliente HTTP autenticado, reutilizando os
+cookies da conta ativa, sem navegar até a publicação. Comentários e respostas seguem
+os cursores GraphQL até o fim. A lista de pessoas que curtiram mantém a consulta HTTP
+existente; a contagem de curtidas vem dos metadados GraphQL.
 A descoberta preserva os links encontrados e percorre o perfil com rolagem; só marca
 completude quando o total exato de publicações coincide com os links conhecidos.
 Os contadores de seguidores e seguidos dos perfis ativos são medidos a cada 3600 segundos
 por uma fila própria. A descoberta começa pelo topo do perfil e prossegue em rodadas.
 Em outra execução, a fila processa uma publicação por vez, da mais recente para a mais antiga,
 incluindo as páginas disponíveis de comentários e respostas.
-A publicação é concluída quando termina a paginação dos comentários e de todas as
-respostas, mesmo que o total informado pelo Instagram seja diferente. O painel mostra
+A publicação é liberada quando termina a paginação disponível dos comentários e
+de todas as respostas. Diferenças entre os contadores e os textos realmente
+retornados ficam explícitas como coleta parcial (`graphql_comment_count_mismatch`),
+sem bloquear a exibição se não houver mais páginas. `coverage.status=complete`
+indica fim das conexões disponíveis, e `partial=true` preserva a divergência; não
+é uma afirmação de acesso a comentários ocultos ou removidos. Nessa situação,
+um snapshot não apaga comentários antigos que o Instagram deixou de retornar. O painel mostra
 o total de comentários e respostas efetivamente salvos, incluindo os preservados por
 soft delete. O contador informado pelo Instagram continua guardado no snapshot.
 Limites de lote, falhas e paginações interrompidas mantêm a publicação pendente;
@@ -31,7 +40,9 @@ Respostas de limitação pausam o login no Redis, respeitando `Retry-After` e a 
 crescente descrita abaixo. `PROFILE_DISCOVERY_LIMIT` (padrão 2000) limita a descoberta.
 `REQUEST_DELAY_MS` controla o intervalo entre ações explícitas do navegador;
 `HTTP_REQUEST_DELAY_MS` controla também o intervalo global entre tarefas do login
-(padrão 10000 ms). Páginas podem carregar vários recursos internos por navegação.
+(padrão 10000 ms). Dentro de uma publicação, as requisições GraphQL de metadados,
+comentários e respostas não têm pausa artificial. O lote mantém o gate da conta ativo,
+com cooldown e `Retry-After` preservados. Páginas podem carregar vários recursos internos por navegação.
 O painel não expõe esses limites ou estados de autenticação.
 A captura do perfil grava um ponto em
 `profile_metric_history` com data, seguidores e seguidos; valores não expostos pelo Instagram
@@ -59,14 +70,61 @@ O scraper inicia com `createApplicationContext`, sem servidor HTTP, rotas ou aut
 As credenciais do Instagram continuam necessárias para a coleta.
 Opcionalmente, `API_MONGODB_URI` pode apontar para um usuário MongoDB com papel `read`;
 `MONGODB_URI` é a conexão de gravação do scraper.
-O painel consulta os dados e não oferece cadastro, exclusão ou disparo manual de análise.
+O painel utiliza somente a API HTTP. Não possui rotas API, conexão MongoDB,
+Redis ou cliente Kafka. A API grava o cadastro e os eventos `profile_added` e
+`profile_removed` em uma outbox durável, publicando no tópico
+`instagram.profile.events` (chave: username, três partições). Se Kafka ficar
+indisponível, as consultas continuam funcionando e a API retoma a publicação.
+O Kafka executa no Docker local: `kafka:9092` dentro da rede Docker e
+`127.0.0.1:9094` para o scraper local.
+
+O scraper consome o cadastro e inicia o mapeamento inicial sem BullMQ, em paralelo
+com os outros perfis. A reserva em `registered_profiles` impede duas primeiras
+leituras do mesmo cadastro. Depois de salvar os dados, publica `profile.mapped`.
+
+As transições da coleta usam o tópico `instagram.scraping.events`, com seis
+partições e chave username:
+
+- `profile.mapped`: libera a descoberta e a análise inicial.
+- `posts.discovered`: cada página GraphQL salva libera seus IDs para comentários.
+- `discovery.continued`: acorda o dispatcher para retomar o cursor persistido.
+- `comments.requested`: retoma comentários/respostas parciais do cursor salvo.
+- `comments.completed`: registra a conclusão da publicação.
+- `profile.refresh_requested` e `metrics.requested`: leituras periódicas.
+
+Os eventos internos são publicados pelo scraper através de `scraping_events`.
+A entrega é pelo menos uma vez: o consumidor deduplica por messageId, registra
+os trabalhos vinculados ao evento e rejeita eventos de cadastros removidos ou
+substituídos. Os jobs permanecem no MongoDB e o BullMQ executa os trabalhos.
+Kafka coordena as transições; leases em `scraping_reservations` protegem cada
+publicação e as etapas metadata/discovery de cada perfil, inclusive entre processos.
+A paginação do mesmo perfil/thread é sequencial; publicações diferentes são paralelas.
+O dispatcher tem uma varredura de reconciliação para recuperar interrupções.
+
+A descoberta cede a execução após duas páginas por rodada, preservando o cursor.
+Atualizações de perfis já completos param após duas páginas consecutivas conhecidas.
+Comentários cedem após até oito páginas, preservando cursores de comentários e respostas.
+O controlador HTTP compartilha um teto de vinte requisições simultâneas por processo,
+reduz concorrência diante de rate limit/latência e aumenta após respostas estáveis.
+`HTTP_REQUESTS_PER_MINUTE` limita requisições reais por conta/transporte (padrão 30),
+reservando orçamento para a primeira leitura. Vinte é um teto, não a concorrência fixa.
+
+Sessões salvas evitam login por publicação. Quando todas as contas ficam limitadas,
+o transporte TOR é validado com uma leitura autenticada. A pausa global só é retirada
+se a operação que causou o bloqueio também responder corretamente, sem um bloqueio
+mais recente; sucesso de metadata não prova liberação de comentários.
+A API exclui/desativa o cadastro e publica a exclusão. O scraper checa a geração do
+cadastro antes de cada requisição: trabalhos anteriores não continuam após exclusão
+ou recadastro. Uma requisição de rede já enviada pode terminar; os dados anteriores
+ficam preservados. Fotos e mídias passam pelo proxy HTTP da API sem salvar arquivos.
+Disparo manual de análise não está disponível no painel.
 
 ## Executar
 
 Configure `.env` com `EMAIL`, `SENHA`, `API_KEY`, `MONGO_PASSWORD` e `GRAFANA_ADMIN_PASSWORD`; mantenha o arquivo fora do versionamento. Use os comandos locais descritos acima e consulte `http://127.0.0.1:3000/health`. O MongoDB escuta somente em `127.0.0.1:27017`, para conexão local pelo MongoDB Compass. No Mac desta instalação, o Docker armazena sua imagem em `/Volumes/Portatil/Docker` no SSD APFS. Não use `docker compose down -v` para reiniciar: isso apaga volumes persistentes.
 
-Todas as rotas, exceto `/health` e `/metrics`, exigem o cabeçalho `x-api-key`. Todas as rotas da API consultam dados persistidos; nenhuma enfileira coleta.
-Dados ainda não capturados retornam 404. Consulte `GET /jobs/:id` para acompanhar trabalhos do scraper. Há no mínimo 60 segundos entre inícios de trabalhos. Sessões bloqueadas ou limitadas pelo Instagram pausam a fila; os trabalhos permanecem no MongoDB.
+As consultas e mutações de cadastro exigem `x-api-key`. Saúde, métricas e entrega de imagens são públicas. A API não executa scraping: publica eventos para o serviço independente.
+Dados ainda não capturados retornam 404. Consulte `GET /jobs/:id` para acompanhar trabalhos do scraper. As publicações são processadas em lotes de até vinte, com 10 segundos de pausa após cada lote. Sessões bloqueadas ou limitadas pelo Instagram pausam a fila; os trabalhos permanecem no MongoDB.
 
 | Rota | Função |
 | --- | --- |
@@ -294,12 +352,120 @@ ficam em `scraper/src/mapping-schema.ts` e a comparação em `scraper/src/post-m
 Para reconciliar capturas antigas já completas, sem nova requisição ao Instagram,
 execute `npx tsx ../scraper/scripts/reconcile-mapping-checkpoints.ts` com o `MONGODB_URI` do ambiente.
 
-A coleta agora intercala descoberta e mapeamento em lotes de até 10 pendências.
-`profile_discovery_progress.pendingShortcodes` identifica o lote atual; `processedShortcodes`
-evita comparar novamente um card antigo da aba com uma postagem recém-atualizada.
-A fila prioriza o lote e preserva a aba/conta da grade enquanto ela estiver saudável.
-Depois de concluir o lote, a rolagem continua. Cada publicação fica disponível no painel
-assim que seu próprio checkpoint completo for confirmado, sem esperar o perfil inteiro.
+### Descoberta GraphQL do perfil
 
-Demonstração completa com duas abas:
-`LOGIN_INDEX=2 npx tsx ../scraper/scripts/demo-browser-audit.ts ipr.blefaroplastia`.
+O job `profile` primeiro consulta e salva os dados e contadores do perfil por
+`PolarisProfilePageContentQuery`, sem executar consultas de publicações.
+Ele reutiliza o ID numérico conhecido ou resolve um username novo por HTTP JSON
+em `web_profile_info`; itens de publicação dessa resposta não são mapeados nessa
+fase. O marcador `profileMappedAt` confirma a conclusão e o ID é persistido.
+Só então é enfileirado o job `profile_posts`.
+
+O job `profile_posts`, na fila `discovery`, usa `PolarisProfilePostsQuery` com
+o username, `first=50` e `after=end_cursor`. Ele reutiliza os dados do perfil
+salvos pela primeira fase. O tamanho retornado é decidido pelo Instagram.
+Não há navegação, rolagem ou fallback para navegador nas duas fases.
+
+Cada página salva os links, previews e metadados das publicações ainda sem
+mapeamento no MongoDB antes de avançar o cursor. Assim os jobs `comments`
+podem começar diretamente no GraphQL de comentários, sem repetir os metadados
+ou abrir uma publicação. Posts já mapeados preservam os metadados completos.
+`profile_discovery_progress` mantém `transport=graphql`, `userId`, `nextCursor`,
+`seenShortcodes` e `complete`. Checkpoints antigos de rolagem não são usados como
+cursores. A descoberta termina em `has_next_page=false`, mesmo quando o contador
+do perfil difere dos itens expostos; a diferença continua visível no checkpoint
+de mapeamento, sem inventar publicações. Cursores ausentes ou que não avançam
+produzem erro e não são marcados como descoberta completa.
+
+Uma rodada percorre até oito páginas e, se houver mais, é reenfileirada após
+cinco segundos. O worker de coleta pode consumir os IDs já persistidos enquanto
+a descoberta continua. Cada publicação aparece no painel após seu próprio
+checkpoint completo, sem esperar o perfil inteiro.
+
+`INSTAGRAM_PROFILE_POSTS_GRAPHQL_DOC_ID` (padrão `28542612348729311`) e
+`INSTAGRAM_PROFILE_GRAPHQL_DOC_ID` (padrão `28036671149327607`) permitem atualizar
+as operações persistidas quando o Instagram mudar seus IDs. O evento
+`profile_discovery_graphql_page` registra itens retornados, total descoberto,
+paginação, duração e `browserUsed=false` no Grafana.
+Os eventos `profile_metadata_mapped`, `profile_phase_completed` e
+`profile_phase_waiting` identificam a primeira fase, a passagem entre fases e
+uma publicação aguardando o pré-requisito de dados do perfil.
+
+### Consultas GraphQL por publicação
+
+O scraper processa até vinte publicações por lote, reutilizando a sessão, e espera
+10 segundos após cada lote. O lote mantém no máximo vinte requisições HTTP
+simultâneas, incluindo comentários e respostas. Os cursores de cada thread
+continuam sequenciais.
+
+As filas `discovery` e `collection` têm workers próprios por perfil. A coleta
+consulta as publicações persistidas mesmo se a descoberta interromper antes de
+salvar a lista completa no perfil. O backlog de comentários não adia a descoberta.
+A sessão e os limites da conta continuam compartilhados. Quando há descoberta
+aguardando a sessão, ela recebe um turno após no máximo dois lotes, preservando
+a prioridade de métricas. Ao iniciar, o scraper retoma descobertas incompletas
+cujo último trabalho falhou por `worker_interrupted`.
+A sessão HTTP usa os cookies existentes e o mesmo proxy da conta; autenticação só
+é retomada pelo fluxo existente se a sessão expirar. O bootstrap da página inicial
+obtém os tokens GraphQL e é reutilizado enquanto o contexto HTTP estiver ativo.
+
+- Metadados: `PolarisPostRootQuery`, sem carregar a página da publicação.
+- Comentários: conexão `edge_media_to_parent_comment`, 50 itens solicitados por página.
+- Respostas: conexão `edge_threaded_comments`, consultada quando faltam respostas.
+- `GRAPHQL_MAX_PAGES_PER_POST`: orçamento de páginas por rodada (padrão 120). Os
+  comentários e cursores são gravados a cada página, permitindo retomar lotes maiores.
+  O limite de comentários antigo não interrompe essa paginação; continua limitando
+  a lista de pessoas que curtiram. Cursores REST antigos não são usados no GraphQL.
+- `INSTAGRAM_POST_GRAPHQL_DOC_ID`: ID persistido de metadados; padrão validado nesta
+  integração: `29131271483123635`. Pode exigir atualização se o Instagram mudar a operação.
+
+Métricas não expostas, como compartilhamentos, permanecem nulas; não são estimadas
+a partir de repostagens. O mapeamento preserva os campos normalizados de mídia,
+legenda, autor, localização, imagens/vídeos, métricas e comentários.
+
+No Grafana, filtre `service="instagram-scraper"` pelos eventos
+`instagram_graphql_request`, `publication_graphql_started`,
+`publication_graphql_metadata`, `publication_graphql_comments` e
+`publication_graphql_finished`. Eles registram código HTTP, duração, contagens e
+motivos de captura parcial, sem cookies, tokens ou senhas.
+
+Publicações enfileiradas têm prioridade sobre a descoberta no turno da sessão,
+com turnos de descoberta garantidos após no máximo dois lotes quando há espera.
+Métricas continuam com prioridade máxima.
+`publication_graphql_session_acquired.queueWaitMs` separa o tempo esperando pela
+sessão do tempo de consulta dos metadados. O intervalo mínimo entre postagens
+é de 10 segundos entre lotes de até vinte publicações; as pausas da conta continuam no gate Redis.
+
+### Imagens com URL assinada
+
+As URLs do CDN expiram e podem responder `403 URL signature expired`. O scraper
+renova os metadados GraphQL das publicações cujas imagens venceram ou vencem em
+menos de uma hora, pela fila `media`, respeitando a sessão e a pausa de 10 segundos entre
+lotes de publicações. O trabalho também atualiza as URLs de fotos dos autores retornados
+pelos comentários. A API consulta apenas os registros do banco.
+
+O painel resolve a URL atual da publicação em `/api/images?post=SHORTCODE`,
+transmite a imagem do CDN sem gravar arquivos e permite cache apenas no navegador
+por 30 minutos. Falhas não são cacheadas e a imagem tenta novamente em 30 segundos.
+O evento `publication_images_refreshed` registra as renovações no scraper.
+
+Os trabalhos `comments` reutilizam o mapeamento já persistido e começam diretamente
+na conexão de comentários, sem repetir a consulta de metadados. A navegação do
+perfil aguarda enquanto há publicações conhecidas pendentes; a fila dedicada de
+métricas continua ativa. A renovação de URLs usa a fila comum, com prioridade
+menor que a coleta pendente, e não ocupa os workers de publicações dos perfis.
+
+### Sessões rejeitadas e recuperação
+
+Um `302` para a página inicial pode remover o cookie `sessionid` e levar a uma
+página anônima com HTTP 200. As consultas validam a presença da sessão após a
+resposta; uma página anônima não comprova autenticação nem libera uma restrição.
+O estado `sessionRejected` persiste a necessidade de autenticar novamente, evitando
+reutilizar indefinidamente os cookies rejeitados. Respostas antigas não invalidam
+um login concluído depois que a requisição começou.
+
+A recuperação das contas auxiliares também renova sessões rejeitadas, respeita
+pausas de autenticação locais e confirma a operação originalmente restringida.
+Falhas de navegação/inicialização do navegador são transitórias; credenciais
+rejeitadas e confirmações de identidade continuam exigindo intervenção do operador.
+Uma conta disponível assume as tarefas da indisponível, com prioridade para métricas.

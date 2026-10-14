@@ -3,6 +3,8 @@ import type { ChallengeKind } from './challenge';
 
 // Fixed codes only: never pass browser errors, URLs, credentials or response bodies to clients/logs.
 export class AuthFailure extends Error {
+  operation?: string;
+  variables?: Record<string, unknown>;
   constructor(readonly code: string, readonly challenge?: ChallengeKind, readonly permanent = false, readonly retryAfterMs = 0) {
     super(code);
   }

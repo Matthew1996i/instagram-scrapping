@@ -79,6 +79,8 @@ export function preserveProfileDiscovery(current: Profile, previous?: Partial<Pr
     } catch { return fallback; }
   };
   current = { ...current,
+    instagramId: current.instagramId ?? previous?.instagramId,
+    profileMappedAt: current.profileMappedAt ?? previous?.profileMappedAt,
     title: text(current.title, previous?.title) ?? null,
     description: text(current.description, previous?.description) ?? null,
     biography: text(current.biography, previous?.biography),

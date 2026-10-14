@@ -7,7 +7,7 @@ export function detectChallenge(url: string, bodyText: string, captchaFrame: boo
       /complete (?:the )?captcha|solve (?:the )?captcha|verify (?:you are|you're) human|verifique que você é humano/i.test(bodyText)) {
     return 'captcha';
   }
-  if (/\/(?:challenge|checkpoint)\//i.test(url) || /\/accounts\/(?:two_factor_authentication|suspended|confirm_email)(?:\/|$)/i.test(url) ||
+  if (/\/(?:challenge|checkpoint)\//i.test(url) || /\/auth_platform\/codeentry(?:\/|$)/i.test(url) || /\/accounts\/(?:two_factor_authentication|suspended|confirm_email)(?:\/|$)/i.test(url) ||
       /confirm (?:it is|it's) you|confirme que é você|security code|código de segurança/i.test(bodyText) ||
       /\/(?:accounts|auth_platform|challenge|checkpoint)\//i.test(url) &&
       /check (?:your )?(?:notifications|other device)|approve (?:the|this) login|verifique.*(?:notificaç|outro dispositivo)|aprove.*(?:login|entrada)|código de (?:confirmação|verificação)|confirmation code|verification code/i.test(bodyText)) {

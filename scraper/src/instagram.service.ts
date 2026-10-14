@@ -1,22 +1,28 @@
 import { browserProfileDetails } from './browser-profile-details';
+import { initialProfileHttp, initialProfileThroughTor } from './initial-profile-http';
+import { runProfileWork, configureProfileWork } from './profile-work';
+import { ScrapingEventsService } from './scraping-events.service';
+import { preferredLogin, type LoginRole } from './login-roles';
 import {
   BadRequestException, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit, ServiceUnavailableException,
 } from '@nestjs/common';
-import type { Page } from 'playwright';
+import type { Page, APIRequestContext } from 'playwright';
+import { InstagramGraphql } from './instagram-graphql';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { positiveInteger, validateShortcode, validateUsername } from './config';
 import { logger as structuredLogger } from './logging';
 import { configuredLogins, loginAvailable, LoginRotation } from './instagram-logins';
 import { createLoginRequestGate } from './login-request-gate';
-import { TorEgress } from './tor-egress';
-import { BrowserProfileCapture } from './browser-profile';
+import { BrowserProfileCapture, browserProfileUser } from './browser-profile';
 import { INSTAGRAM_WEB_APP_ID } from './instagram-http';
+import { PublicationBatchQueue, PUBLICATION_BATCH_SIZE, PUBLICATION_REQUEST_CONCURRENCY } from './publication-batch-queue';
+import { collectGraphqlComments } from './graphql-comments';
 import { InstagramSession } from './instagram-session';
 import { AuthFailure, SessionExpired } from './auth-errors';
 import { extractHomeFeedLinks, shortcodeToMediaId } from './media-parser';
 import type { Account, CollectionCoverage, Comment, CommentsResult, LikesResult, Media, MediaAnalysis, Profile } from './instagram.types';
-import { extractMedia, object, parseAccount, parseComment, parseComments } from './engagement-parser';
-import { ContentUnavailable, embeddedMediaData, instagramJson, type InstagramTransport } from './instagram-content';
+import { extractMedia, object, parseAccount, parseMedia } from './engagement-parser';
+import { ContentUnavailable, embeddedMediaData, instagramJson, type InstagramTransport, type InstagramApi } from './instagram-content';
 import { DatabaseService } from './database.service';
 import { dismissOptionalPrompts } from './browser-auth';
 import { pace } from './collection-pacing';
@@ -35,29 +41,76 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
   private readonly loggedLoginStates = new Map<number, string>();
   private readonly logins: Array<{ session: InstagramSession; coordination: Awaited<ReturnType<typeof createLoginRequestGate>> }> = [];
   private readonly accountContext = new AsyncLocalStorage<string>();
+  private readonly taskRole = new AsyncLocalStorage<LoginRole>();
   private readonly logger = new Logger(InstagramService.name);
   private timer?: NodeJS.Timeout;
+  private torActivation?: Promise<void>;
+  private torProbeAfter = 0;
+  private readonly publicationApi = new AsyncLocalStorage<InstagramApi>();
+  private readonly publicationBatches = new PublicationBatchQueue(tasks =>
+    this.taskRole.run('comments', () => this.withSession('collection', session => session.runApi(async api => {
+      const started = Date.now();
+      structuredLogger().info({ event: 'publication_graphql_batch_started', publications: tasks.length,
+        maxConcurrentRequests: PUBLICATION_REQUEST_CONCURRENCY, batchCapacity: PUBLICATION_BATCH_SIZE }, 'publication_graphql_batch_started');
+      let active = 0;
+      let peakConcurrentRequests = 0;
+      let blocked: unknown;
+      const waiting: Array<() => void> = [];
+      const request = async <T>(operation: () => Promise<T>): Promise<T> => {
+        if (active >= PUBLICATION_REQUEST_CONCURRENCY) await new Promise<void>(resolve => waiting.push(resolve));
+        else active++;
+        peakConcurrentRequests = Math.max(peakConcurrentRequests, active);
+        try {
+          if (blocked) throw blocked;
+          return await operation();
+        } catch (error) {
+          if (error instanceof AuthFailure || error instanceof SessionExpired) blocked = error;
+          throw error;
+        } finally {
+          const next = waiting.shift();
+          if (next) next(); else active--;
+        }
+      };
+      const shared: InstagramApi = {
+        json: path => request(() => api.json(path)),
+        ...(api.graphql ? { graphql: (operation: Parameters<NonNullable<InstagramApi['graphql']>>[0], variables: Record<string, unknown>) =>
+          request(() => api.graphql!(operation, variables)) } : {}),
+      };
+      // Restore the task's profile/cancellation context first, then supply this batch's HTTP API.
+      // A snapshot taken before the batch started otherwise clears publicationApi and queues
+      // a nested runApi behind the same session that is awaiting this task.
+      const results = await Promise.allSettled(tasks.map(task => task(run => this.publicationApi.run(shared, run))));
+      const failure = results.find((r): r is PromiseRejectedResult => r.status === 'rejected' &&
+        (r.reason instanceof AuthFailure || r.reason instanceof SessionExpired)) ??
+        results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+      structuredLogger().info({ event: 'publication_graphql_batch_finished', publications: tasks.length,
+        completed: results.filter(r => r.status === 'fulfilled').length,
+        failed: results.filter(r => r.status === 'rejected').length, peakConcurrentRequests, durationMs: Date.now() - started },
+        'publication_graphql_batch_finished');
+      if (failure) throw failure.reason;
+    }, 'collection', true))));
+  private pendingPublications = 0;
 
-  constructor(private readonly database: DatabaseService) {}
+  constructor(private readonly database: DatabaseService, private readonly events: ScrapingEventsService) {}
 
   private coordination?: Awaited<ReturnType<typeof createLoginRequestGate>>;
 
   async onModuleInit(): Promise<void> {
+    configureProfileWork(async username => {
+      const registration = await this.database.collection('registered_profiles')
+        .findOne({ _id: `instagram:${username}`, enabled: true } as any,
+          { projection: { initial_message_id: 1 } });
+      if (registration) return { enabled: true, registration: registration.initial_message_id };
+      const monitor = await this.database.collection('monitors')
+        .findOne({ _id: `profile:${username}`, enabled: true } as any, { projection: { _id: 1 } });
+      return { enabled: Boolean(monitor) };
+    });
     try {
       for (const [index, options] of this.loginOptions.entries()) {
         const coordination = await createLoginRequestGate(options.sessionFile, options.email);
         const session = index === 0 ? this.session : new InstagramSession({ ...options, account: `login_${index + 1}` });
         session.setRequestGate(coordination.gate);
         if (options.tor) {
-          const egress = new TorEgress(options.tor, index + 1);
-          coordination.gate.setOnRateLimited(async () => {
-            if (await session.enableTorFallback()) return;
-            await session.resetTransport();
-            await egress.rotate();
-          });
-          // Upgrade already-limited accounts without clearing their saved deadline.
-          const shared = await coordination.gate.status();
-          if (shared.lastError === 'instagram_rate_limited') await session.enableTorFallback();
           this.logger.log(`Instagram login ${index + 1}: Tor ${options.tor.mode} configured`);
         }
         this.logins.push({ session, coordination });
@@ -69,23 +122,144 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
     }
     this.logger.log(`Instagram login rotation: ${this.logins.length} configured`);
     if (process.env.COLLECTION_ENABLED === 'false') return;
-    const maintain = () => {
-      for (const [index, login] of this.logins.entries()) void login.session.maintain().catch(() => {
-        this.logger.warn(`Instagram login ${index + 1}: ${login.session.status().lastError || 'unavailable'}`);
-      });
+    const maintain = async () => {
+      await this.recoverRoleLogins();
+      // Unused accounts authenticate lazily when actual work selects them.
+      const index = this.rotation.active;
+      const status = (await this.loginStatuses())[index];
+      if (!status || !loginAvailable(status, 'metrics')) return;
+      await this.logins[index].session.maintain();
     };
-    this.timer = setInterval(maintain, 30_000);
+    this.timer = setInterval(() => void maintain().catch(() => {
+      this.logger.warn('Active Instagram session maintenance failed');
+    }), 30_000);
     this.timer.unref();
-    maintain();
+  }
+
+  private async recoverRoleLogins() {
+    if (this.torActivation || Date.now() < this.torProbeAfter) return;
+    const statuses = await this.loginStatuses();
+    const recover = this.loginOptions.map((options, index) => ({ options, index }))
+      .filter(({ options, index }) => options.tor && statuses[index]?.transport === 'tor' &&
+        (statuses[index]?.state === 'recovering' && statuses[index]?.lastError === 'instagram_rate_limited' && loginAvailable(statuses[index], 'metrics') ||
+          statuses[index]?.reauthenticationRequired && loginAvailable(statuses[index], 'metrics')));
+    if (!recover.length) return;
+    const target = await this.database.collection('registered_profiles').findOne({ enabled: true },
+      { projection: { username: 1 }, sort: { created_at: -1 } });
+    if (!target?.username) return;
+    this.torProbeAfter = Date.now() + 60_000;
+    this.torActivation = (async () => {
+      for (const login of recover) {
+        try {
+          if (statuses[login.index].reauthenticationRequired) {
+            await this.loginContext.run(login.index, () => this.profile(String(target.username), undefined, 'metrics'));
+          }
+          await initialProfileThroughTor(String(target.username), [login],
+            async (index, startedAt) => this.confirmTorLoginRecovery(index, startedAt,
+              (await this.logins[index].coordination.gate.status()).lastOperation || 'profile_metadata'),
+            (http, index, username) => this.verifyTorOperation(http, index, username));
+        } catch { structuredLogger().warn({ event: 'role_login_recovery_deferred', login: login.index + 1 },
+          'role_login_recovery_deferred'); }
+      }
+    })();
+    try { await this.torActivation; } finally { this.torActivation = undefined; }
+  }
+
+  private async activateTorWhenExhausted(statuses: Awaited<ReturnType<InstagramService['loginStatuses']>>) {
+    if (statuses.some(status => loginAvailable(status, 'collection')) ||
+        statuses.some(status => !['cooldown', 'blocked', 'recovering'].includes(status.state)) ||
+        !statuses.some(status => status.lastError === 'instagram_rate_limited')) return;
+    if (this.torActivation) return this.torActivation;
+    if (Date.now() < this.torProbeAfter) return;
+    this.torActivation = (async () => {
+      for (const [index, login] of this.logins.entries()) {
+        if (statuses[index]?.lastError !== 'instagram_rate_limited') continue;
+        if (await login.session.enableTorFallback()) {
+          structuredLogger().warn({ component: 'authentication', event: 'tor_fallback_after_accounts_exhausted',
+            login: index + 1, configuredLogins: statuses.length, nextRetryAt: statuses[index].nextRetryAt },
+            'All direct accounts unavailable; testing authenticated Tor transport');
+        }
+      }
+      const target = await this.database.collection('registered_profiles').findOne({ enabled: true },
+        { sort: { created_at: -1 }, projection: { username: 1 } });
+      if (!target?.username) return;
+      const tor = this.loginOptions.map((options, index) => ({ options, index }))
+        .filter(({ options, index }) => options.tor && statuses[index]?.lastError === 'instagram_rate_limited' &&
+          statuses[index]?.state !== 'blocked');
+      tor.sort((a, b) => Number(b.index === this.rotation.active) - Number(a.index === this.rotation.active));
+      try {
+        structuredLogger().info({ event: 'tor_recovery_probe_started', username: target.username },
+          'tor_recovery_probe_started');
+        await initialProfileThroughTor(String(target.username), tor,
+          async (index, startedAt) => this.confirmTorLoginRecovery(index, startedAt,
+            (await this.logins[index].coordination.gate.status()).lastOperation || 'profile_metadata'),
+          (http, index, username) => this.verifyTorOperation(http, index, username));
+      } catch {
+        this.torProbeAfter = Date.now() + 60_000;
+        structuredLogger().warn({ event: 'tor_recovery_probe_failed', retryInSeconds: 60 },
+          'tor_recovery_probe_failed');
+      }
+    })();
+    try { await this.torActivation; } finally { this.torActivation = undefined; }
+  }
+
+  private async verifyTorOperation(http: APIRequestContext, index: number, username: string) {
+    const status = await this.logins[index].coordination.gate.status();
+    const operation = status.lastOperation;
+    if (!operation || operation === 'profile_metadata') return;
+    if (!['profile_posts', 'post_metadata', 'post_comments', 'comment_replies'].includes(operation))
+      throw new ContentUnavailable('tor_recovery_operation_not_supported');
+    const variables = { ...JSON.parse(status.lastVariables), first: 1, after: null };
+    if (operation === 'profile_posts') Object.assign(variables, { username: variables.username || username,
+      before: null, last: null, data: { count: 1, include_relationship_info: true, latest_reel_media: true } });
+    const graph = new InstagramGraphql(http, () => {}, fields =>
+      structuredLogger().info({ ...fields, event: 'tor_operation_probe', login: index + 1 }, 'tor_operation_probe'));
+    const result = await graph.query(operation as Parameters<InstagramGraphql['query']>[0], variables);
+    const data = result.data;
+    const valid = operation === 'profile_posts' ? Array.isArray(data?.xdt_api__v1__feed__user_timeline_graphql_connection?.edges)
+      : operation === 'post_comments' ? Array.isArray(data?.shortcode_media?.edge_media_to_parent_comment?.edges)
+      : operation === 'comment_replies' ? Array.isArray(data?.comment?.edge_threaded_comments?.edges)
+      : Boolean(data?.xdt_api__v1__media__shortcode__web_info?.items?.length ??
+        data?.xdt_shortcode_media ?? data?.shortcode_media);
+    if (!valid) throw new ContentUnavailable('tor_recovery_data_not_exposed');
+  }
+
+  private async confirmTorLoginRecovery(index: number, startedAt: string, operation = 'profile_metadata') {
+    const login = this.logins[index];
+    if (!login || !await login.coordination.gate.confirmTransportRecovery(startedAt, operation)) return;
+    await login.session.confirmTorRecovery();
+    this.torProbeAfter = 0;
+    structuredLogger().info({ event: 'tor_account_pause_cleared', login: index + 1 }, 'tor_account_pause_cleared');
   }
 
   private async withSession<T>(priority: 'metrics' | 'collection', operation: (session: InstagramSession) => Promise<T>) {
     const assigned = this.loginContext.getStore();
     if (assigned !== undefined) return operation(this.logins[assigned]?.session ?? this.session);
     if (!this.logins.length) return operation(this.session);
-    const index = this.rotation.choose(await this.loginStatuses(), priority);
+    const statuses = await this.loginStatuses();
+    const previous = this.rotation.active;
+    const role = this.taskRole.getStore() ?? (priority === 'metrics' ? 'metadata' : 'comments');
+    const preferred = preferredLogin(role, statuses.length);
+    let index: number;
+    try { index = loginAvailable(statuses[preferred], priority) ? preferred : this.rotation.choose(statuses, priority); }
+    catch (error) { await this.activateTorWhenExhausted(statuses); throw error; }
+    if (index !== previous) structuredLogger().info({ component: 'authentication',
+      event: 'instagram_active_login_changed', previousLogin: previous + 1, login: index + 1,
+      reason: statuses[previous]?.lastError, nextRetryAt: statuses[previous]?.nextRetryAt },
+      'Active account unavailable; switching to next account');
     this.logger.log(`Instagram ${priority} task for ${this.accountContext.getStore() ?? 'default'} assigned to login-${index + 1}`);
-    return this.loginContext.run(index, () => operation(this.logins[index].session));
+    structuredLogger().info({ event: 'instagram_task_login_assigned', role, login: index + 1,
+      preferredLogin: preferred + 1, fallback: index !== preferred }, 'instagram_task_login_assigned');
+    return this.loginContext.run(index, async () => {
+      try { return await operation(this.logins[index].session); }
+      catch (error) {
+        // The failing operation has released its gate before transport changes.
+        try { await this.activateTorWhenExhausted(await this.loginStatuses()); }
+        catch { structuredLogger().warn({ component: 'authentication', event: 'tor_fallback_unavailable' },
+          'Unable to activate Tor fallback; saved account pauses remain in effect'); }
+        throw error;
+      }
+    });
   }
 
   private async withPage<T>(url: string, extract: (page: Page) => Promise<T>, observe?: (page: Page) => void,
@@ -103,7 +277,7 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
     const owner = retainPage ? this.retainedLogins.get(url) : undefined;
     if (owner !== undefined) {
       const statuses = await this.loginStatuses();
-      if (statuses[owner] && loginAvailable(statuses[owner], priority))
+      if (owner === this.rotation.active && statuses[owner] && loginAvailable(statuses[owner], priority))
         return this.loginContext.run(owner, run);
       this.retainedLogins.delete(url);
     }
@@ -111,9 +285,9 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
   }
 
   runForAccount<T>(account: string | undefined, operation: () => Promise<T>,
-    priority: 'metrics' | 'collection' = 'collection'): Promise<T> {
-    const run = () => this.withSession(priority, () => operation());
-    return account ? this.accountContext.run(validateUsername(account), run) : run();
+    priority: 'metrics' | 'collection' = 'collection', role: LoginRole = priority === 'metrics' ? 'metadata' : 'comments'): Promise<T> {
+    const run = () => this.taskRole.run(role, () => this.withSession(priority, () => operation()));
+    return account ? runProfileWork(validateUsername(account), () => this.accountContext.run(validateUsername(account), run)) : run();
   }
 
   private parseLimit(raw: string | undefined, fallback: number, maximum = 200): number {
@@ -145,103 +319,174 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
     return false;
   }
 
-  async profile(rawUsername: string, rawLimit?: string): Promise<Profile> {
+  private async requestedProfileUsername(username: string) {
+    const registration = await this.database.collection<{ _id: string; instagram_username?: string }>('registered_profiles')
+      .findOne({ _id: `instagram:${username}` });
+    return typeof registration?.instagram_username === 'string' ? validateUsername(registration.instagram_username) : username;
+  }
+
+  async initialProfile(rawUsername: string): Promise<Profile> {
+    const username = validateUsername(rawUsername);
+    const requestedUsername = await this.requestedProfileUsername(username);
+    const statuses = await this.loginStatuses();
+    const tor = this.loginOptions.map((options, index) => ({ options, index }))
+      .filter(({ options, index }) => options.tor && statuses[index]?.transport === 'tor' &&
+        loginAvailable(statuses[index], 'collection'));
+    const direct = this.loginOptions.map((options, index) => ({ options, index }))
+      .filter(({ index }) => statuses[index]?.transport !== 'tor' && loginAvailable(statuses[index], 'collection'));
+    const available = tor.length ? tor : direct;
+    if (available.length) {
+      const preferred = preferredLogin('metadata', this.logins.length);
+      available.sort((a, b) => Number(b.index === preferred) - Number(a.index === preferred));
+      const captured = await runProfileWork(username, () => initialProfileHttp(requestedUsername, available,
+        tor.length ? (index, startedAt) => this.confirmTorLoginRecovery(index, startedAt) : undefined,
+        undefined, tor.length ? 'tor' : 'direct'));
+      const snapshot: Profile = { ...captured, username };
+      const registered = await this.database.collection('registered_profiles')
+        .findOne({ _id: `instagram:${username}`, enabled: true } as any);
+      if (!registered) throw new ContentUnavailable('profile_registration_removed');
+      await this.database.saveProfile(snapshot);
+      await this.database.saveProfileMetric({ username, capturedAt: snapshot.fetchedAt,
+        followers: snapshot.counts?.followers ?? null, following: snapshot.counts?.following ?? null,
+        posts: snapshot.counts?.posts ?? null });
+      await this.database.collection<{ _id: string }>('profile_discovery_progress').updateOne({ _id: username },
+        { $set: { userId: snapshot.instagramId } }, { upsert: true });
+      return snapshot;
+    }
+    return this.runForAccount(username, () => this.profile(username));
+  }
+
+  async profile(rawUsername: string, rawLimit?: string, priority: 'metrics' | 'collection' = 'collection'): Promise<Profile> {
     const username = validateUsername(rawUsername);
     this.parseLimit(rawLimit, 50, 2000);
-    const capture = new BrowserProfileCapture(username);
-    const known = new Map((await this.database.discoveredLinks(username)).map(link => [link.shortcode, link]));
-    const progress = this.database.collection<{ _id: string; complete?: boolean; seenShortcodes?: string[]; pendingShortcodes?: string[]; processedShortcodes?: string[]; scrollY?: number; updatedAt?: string }>('profile_discovery_progress');
+    const requestedUsername = await this.requestedProfileUsername(username);
+    const progress = this.database.collection<{ _id: string; userId?: string }>('profile_discovery_progress');
     const previous = await progress.findOne({ _id: username });
-    // Discovery must keep moving even when a publication cannot be mapped yet.
-    // The per-profile collection queue handles those publications independently.
-    const seen = new Set([...known.keys(), ...(previous?.seenShortcodes ?? [])]);
-    const processed = new Set(previous?.complete ? known.keys() : previous?.processedShortcodes ?? []);
-    for (const shortcode of previous?.pendingShortcodes ?? []) processed.add(shortcode);
-    let pendingShortcodes: string[] = [];
-    const observed = new Map<string, Media>();
-    const pending: Promise<void>[] = [];
-    let complete = false;
-    return this.withPage(`https://www.instagram.com/${username}/`, async page => {
-      await page.waitForTimeout(1500);
-      await dismissOptionalPrompts(page);
-      if (!previous?.complete && previous?.scrollY && previous.scrollY > 0) {
-        await page.evaluate(target => {
-          if (window.scrollY + window.innerHeight < target) window.scrollTo(0, target);
-        }, previous.scrollY);
-        await page.waitForTimeout(900);
+    const cachedOwner = previous?.userId ? null : await this.database.collection<{ _id: string;
+      media?: { owner?: Account } }>('posts').findOne({ 'media.owner.username': username,
+        'media.owner.instagramId': { $type: 'string' } }, { projection: { 'media.owner.instagramId': 1 } });
+    const read = async (api: InstagramApi) => {
+      if (!api.graphql) throw new ContentUnavailable('graphql_transport_unavailable');
+      let id = previous?.userId ?? cachedOwner?.media?.owner?.instagramId ?? '';
+      if (!/^\d+$/.test(id)) {
+        // First-time username lookup only. Do not enumerate or persist posts here.
+        const identity = profileUser(await api.json(`/api/v1/users/web_profile_info/?username=${encodeURIComponent(requestedUsername)}`));
+        if (String(identity.username).toLowerCase() !== requestedUsername.toLowerCase())
+          throw new ContentUnavailable('profile_identity_not_exposed');
+        id = String(identity.pk ?? identity.id ?? '');
       }
-      const { user, counts, details: capturedDetails } = await capture.readWhenReady(page);
-      const displayedDetails = await browserProfileDetails(page, username);
-      const details = { ...capturedDetails, imageUrl: null as string | null, ...displayedDetails };
-      for (const payload of await embeddedMediaData(page))
-        for (const media of extractMedia(payload)) observed.set(media.shortcode, media);
-      const posts = user.media_count ?? object(user.edge_owner_to_timeline_media).count ?? null;
-      const snapshot = (): Profile => ({ username, url: `https://www.instagram.com/${username}/`,
-        title: details.fullName || username, description: details.biography, ...details,
-        counts: { ...counts, posts }, links: [...known.values()].sort((a, b) =>
-          (b.preview?.publishedAt ?? '').localeCompare(a.preview?.publishedAt ?? '')),
-        discoveredCount: known.size, discoveryComplete: complete,
-        discoveryBatch: { pendingShortcodes, observedAt: new Date().toISOString() }, fetchedAt: new Date().toISOString() });
-      // Retain the actual browser tab between tasks. Known cards are traversed, never treated as the end.
-      for (let step = 0; step < 8; step++) {
-        await Promise.all(pending.splice(0));
-        const state = await page.evaluate(() => ({
-          links: Array.from(document.querySelectorAll<HTMLAnchorElement>('main a[href]')).flatMap(a => {
-            const match = (a.getAttribute('href') || '').match(/^\/(?:[^/]+\/)?(p|reel)\/([A-Za-z0-9_-]+)\//);
-            return match ? [{ shortcode: match[2], type: match[1] === 'reel' ? 'reel' as const : 'post' as const,
-              url: `https://www.instagram.com/${match[1]}/${match[2]}/` }] : [];
-          }),
-          bottom: window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 20,
-          loading: !!document.querySelector('main [role="progressbar"], main svg[aria-label="Loading..."], main svg[aria-label="Carregando..."]'),
-          scrollY: window.scrollY,
-        }));
-        const links: Profile['links'] = state.links.map(link => {
-          const media = observed.get(link.shortcode);
-          return media ? { ...link, preview: { imageUrl: media.imageUrl, caption: media.caption ?? null,
-            publishedAt: media.publishedAt, metrics: media.metrics ?? null } } : link;
-        });
-        for (const link of links) { seen.add(link.shortcode); known.set(link.shortcode, { ...known.get(link.shortcode), ...link }); }
+      if (!/^\d+$/.test(id)) throw new ContentUnavailable('profile_identity_not_exposed');
+      const user = browserProfileUser(await api.graphql('profile_metadata', { id, enable_integrity_filters: true }), username, id);
+      if (!user) throw new ContentUnavailable('graphql_profile_not_exposed');
+      const counts = profileCounts(user, String(user.username));
+      const details = profileDetails(user, String(user.username));
+      if (!details || counts.followers === null || counts.following === null)
+        throw new ContentUnavailable('graphql_profile_counts_not_exposed');
+      const snapshot: Profile = { username, url: `https://www.instagram.com/${username}/`,
+        title: details.fullName || username, description: details.biography,
+        imageUrl: details.imageUrl ?? null, ...details, links: [],
+        counts: { ...counts, posts: user.media_count ?? object(user.edge_owner_to_timeline_media).count ?? null },
+        instagramId: id, profileMappedAt: new Date().toISOString(), fetchedAt: new Date().toISOString() };
+      await this.database.saveProfile(snapshot);
+      await progress.updateOne({ _id: username }, { $set: { userId: id } }, { upsert: true });
+      structuredLogger().info({ event: 'profile_metadata_mapped', username, browserUsed: false,
+        postsEnumerated: false }, 'profile_metadata_mapped');
+      return snapshot;
+    };
+    return this.withSession(priority, session => priority === 'metrics'
+      ? session.runMetricsApi(read) : session.runApi(read, 'collection', true, false));
+  }
+
+  async profilePosts(rawUsername: string, rawLimit?: string): Promise<Profile> {
+    const username = validateUsername(rawUsername);
+    this.parseLimit(rawLimit, 50, 2000);
+    const requestedUsername = await this.requestedProfileUsername(username);
+    const stored = await this.database.collection<Profile & { _id: string; profileMappedAt?: string }>('profiles')
+      .findOne({ _id: username });
+    if (!stored?.profileMappedAt) throw new ContentUnavailable('profile_metadata_required');
+    const known = new Map((await this.database.discoveredLinks(username)).map(link => [link.shortcode, link]));
+    const progress = this.database.collection<{ _id: string; complete?: boolean; transport?: string;
+      nextCursor?: string | null; userId?: string; seenShortcodes?: string[]; updatedAt?: string;
+      incremental?: boolean; knownPages?: number }>('profile_discovery_progress');
+    const previous = await progress.findOne({ _id: username });
+    let after = previous?.transport === 'graphql' && !previous.complete ? previous.nextCursor ?? null : null;
+    const incremental = previous?.transport === 'graphql' && (previous.complete === true || previous.incremental === true);
+    let knownPages = previous?.complete ? 0 : previous?.knownPages ?? 0;
+    const seen = new Set(previous?.transport === 'graphql' && !previous.complete ? previous.seenShortcodes ?? [] : []);
+    return this.withSession('collection', session => session.runApi(async api => {
+      if (!api.graphql) throw new ContentUnavailable('graphql_transport_unavailable');
+      const pageVariables = () => ({ username: requestedUsername, first: 50, after, before: null, last: null,
+        data: { count: 50, include_relationship_info: true, latest_reel_media: true } });
+      const id = previous?.userId;
+      if (!id) throw new ContentUnavailable('profile_metadata_required');
+      const counts = stored.counts ?? { followers: null, following: null, posts: null };
+      const details = { fullName: stored.fullName ?? null, biography: stored.biography ?? null,
+        imageUrl: stored.imageUrl, externalUrl: stored.externalUrl, category: stored.category,
+        isPrivate: stored.isPrivate, isVerified: stored.isVerified };
+      const posts = counts.posts;
+      let snapshot: Profile;
+      // Persist every page before advancing its cursor. The collection workers can
+      // consume these IDs immediately, without waiting for the entire profile.
+      const pageBudget = Math.min(8, positiveInteger(process.env.PROFILE_DISCOVERY_PAGES_PER_TURN, 2,
+        'PROFILE_DISCOVERY_PAGES_PER_TURN'));
+      for (let page = 0; page < pageBudget; page++) {
+        const started = Date.now();
+        const response = await api.graphql('profile_posts', pageVariables());
+        const connection = response.data?.xdt_api__v1__feed__user_timeline_graphql_connection;
+        if (!connection || !Array.isArray(connection.edges) ||
+            typeof connection.page_info?.has_next_page !== 'boolean')
+          throw new ContentUnavailable('graphql_profile_connection_not_exposed');
+        const pageInfo = connection.page_info;
+        const nextCursor = pageInfo.end_cursor ?? null;
+        if (pageInfo.has_next_page && (!nextCursor || nextCursor === after))
+          throw new ContentUnavailable('graphql_profile_cursor_not_advancing');
+        const media = connection.edges.map((edge: any) => parseMedia(edge.node?.media ?? edge.node));
+        if (media.some((item: Media | null) => !item))
+          throw new ContentUnavailable('graphql_profile_media_not_exposed');
+        const links: Profile['links'] = media.map((item: Media) => ({ shortcode: item.shortcode,
+          type: item.type, url: item.url, preview: { imageUrl: item.imageUrl, caption: item.caption ?? null,
+            publishedAt: item.publishedAt, metrics: item.metrics ?? null } }));
+        knownPages = incremental && links.length > 0 && links.every(link => known.has(link.shortcode)) ? knownPages + 1 : 0;
         await this.database.captureLinks(links, `profile:${username}`);
-        // No spinner alone is not proof. Require all reported cards to have been observed as well.
-        complete = state.bottom && !state.loading && Number.isSafeInteger(posts) && seen.size >= posts;
-        const candidates = links.map(link => link.shortcode).filter(shortcode => !processed.has(shortcode));
-        const unresolved = await this.database.pendingMapping(candidates);
-        pendingShortcodes = [...new Set([...pendingShortcodes, ...unresolved])].slice(0, 10);
-        for (const shortcode of candidates) if (!unresolved.includes(shortcode)) processed.add(shortcode);
-        await this.database.saveProfile(snapshot());
-        await progress.updateOne({ _id: username }, { $set: { complete, transport: 'browser-scroll',
-          seenShortcodes: [...seen], processedShortcodes: [...processed], pendingShortcodes, scrollY: state.scrollY, updatedAt: new Date().toISOString() } }, { upsert: true });
-        if (complete) break;
-        await pace(page);
-        await page.mouse.wheel(0, 850);
-        await page.waitForTimeout(2500);
+        const persisted = await this.database.collection<{ _id: string; media?: Media }>('posts')
+          .find({ _id: { $in: links.map(link => link.shortcode) } }, { projection: { media: 1 } }).toArray();
+        const mapped = new Set(persisted.filter(post => post.media).map(post => post._id));
+        for (const item of media as Media[]) if (!mapped.has(item.shortcode))
+          await this.database.saveMedia(item);
+        for (const link of links) { known.set(link.shortcode, { ...known.get(link.shortcode), ...link }); seen.add(link.shortcode); }
+        const complete = pageInfo.has_next_page === false || incremental && knownPages >= 2;
+        snapshot = { username, url: `https://www.instagram.com/${username}/`, title: details.fullName || username,
+          description: details.biography, ...details, instagramId: id, profileMappedAt: stored.profileMappedAt,
+          counts: { ...counts, posts }, links: [...known.values()].sort((a, b) =>
+            (b.preview?.publishedAt ?? '').localeCompare(a.preview?.publishedAt ?? '')),
+          discoveredCount: known.size, discoveryComplete: complete,
+          discoveryBatch: { pendingShortcodes: links.map(link => link.shortcode), observedAt: new Date().toISOString() },
+          fetchedAt: new Date().toISOString() };
+        await this.database.saveProfile(snapshot);
+        await progress.updateOne({ _id: username }, { $set: { complete, transport: 'graphql',
+          nextCursor: complete ? null : nextCursor, userId: id, seenShortcodes: [...seen], incremental,
+          knownPages, updatedAt: new Date().toISOString() },
+          $unset: { scrollY: '', processedShortcodes: '', pendingShortcodes: '' } }, { upsert: true });
+        await this.events.emit({ type: 'posts.discovered', username, shortcodes: links.map(link => link.shortcode) });
+        structuredLogger().info({ event: 'profile_discovery_graphql_page', username, page,
+          returned: links.length, discovered: known.size, seenThisScan: seen.size, expected: posts,
+          hasNextPage: pageInfo.has_next_page, durationMs: Date.now() - started,
+          browserUsed: false }, 'profile_discovery_graphql_page');
+        if (complete) return snapshot;
+        after = nextCursor;
       }
-      return snapshot();
-    }, page => {
-      capture.observe(page);
-      page.on('response', response => {
-        const url = new URL(response.url());
-        if (url.hostname !== 'www.instagram.com' || !/graphql|\/api\/v1\//.test(url.pathname) ||
-            !response.headers()['content-type']?.includes('json')) return;
-        pending.push(response.json().then(payload => {
-          for (const media of extractMedia(payload)) observed.set(media.shortcode, media);
-        }).catch(() => undefined));
-      });
-    }, result => !result.discoveryComplete);
+      return snapshot!;
+    }, 'collection', true, false));
   }
 
   async metrics(rawUsername: string) {
     const username = validateUsername(rawUsername);
-    const capture = new BrowserProfileCapture(username);
-    return this.withPage(`https://www.instagram.com/${username}/`, async page => {
-      const { user, counts } = await capture.readWhenReady(page);
-      return { username, capturedAt: new Date().toISOString(), ...counts,
-        posts: user.media_count ?? object(user.edge_owner_to_timeline_media).count ?? null };
-    }, page => capture.observe(page), undefined, 'metrics').then(async metric => {
-      // Persist only after the session has checked the page for 429/login/challenge.
-      await this.database.saveProfileMetric(metric);
-      return metric;
-    });
+    const profile = await this.profile(username, undefined, 'metrics');
+    const metric = { username, capturedAt: new Date().toISOString(),
+      followers: profile.counts?.followers ?? null, following: profile.counts?.following ?? null,
+      posts: profile.counts?.posts ?? null };
+    await this.database.saveProfileMetric(metric);
+    return metric;
   }
 
   async relationships(rawUsername: string) {
@@ -379,35 +624,63 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
     return result;
   }
 
-  private async mediaPage<Result>(rawShortcode: string, type: 'post' | 'reel',
-    collect: (api: InstagramTransport, appId: string | undefined, media: Media) => Promise<Result>): Promise<Result> {
+  async refreshImages(rawShortcode: string): Promise<{ shortcode: string; refreshed: boolean }> {
     const shortcode = validateShortcode(rawShortcode);
-    const observed = new Map<string, Media>();
-    const pending: Promise<void>[] = [];
-    return this.withPage(`https://www.instagram.com/${type === 'reel' ? 'reel' : 'p'}/${shortcode}/`, async page => {
-      const readLoadedMedia = async () => {
-        await Promise.all(pending);
-        for (const payload of await embeddedMediaData(page))
-          for (const media of extractMedia(payload, shortcode)) observed.set(media.shortcode, media);
-      };
-      await readLoadedMedia();
-      if (!observed.has(shortcode)) {
-        await page.waitForTimeout(1500);
-        await readLoadedMedia();
+    const before = await this.database.collection('posts').findOne({ _id: shortcode } as any);
+    const previous = before?.publishedSnapshot?.media ?? before?.media;
+    const type = before?.type === 'reel' ? 'reel' : 'post';
+    return this.mediaPage(shortcode, type, async (api, _appId, media) => {
+      await this.database.collection('posts').updateOne({ _id: shortcode } as any, { $set: {
+        'preview.imageUrl': media.imageUrl,
+        ...(before?.publishedSnapshot ? { 'publishedSnapshot.media.imageUrl': media.imageUrl,
+          'publishedSnapshot.media.assets': media.assets, 'publishedSnapshot.media.videoUrl': media.videoUrl } : {}),
+      } });
+      const progress = await this.database.commentProgress(shortcode);
+      await collectGraphqlComments(api, media, { ...progress, coverage: undefined, repliesCoverage: undefined },
+        result => this.database.saveComments(shortcode, result.comments, result));
+      structuredLogger().info({ event: 'publication_images_refreshed', shortcode }, 'publication_images_refreshed');
+      return { shortcode, refreshed: true };
+    }, undefined, 1);
+  }
+
+  private async mediaPage<Result>(rawShortcode: string, type: 'post' | 'reel',
+    collect: (api: InstagramApi, appId: string | undefined, media: Media) => Promise<Result>, cachedMedia?: Media, priority = 0): Promise<Result> {
+    const shortcode = validateShortcode(rawShortcode);
+    this.pendingPublications++;
+    const turn = this.publicationBatches.run(async () => {
+      const started = Date.now();
+      structuredLogger().info({ event: 'publication_graphql_started', shortcode, type, batchSize: PUBLICATION_BATCH_SIZE,
+        batchIntervalMs: 10000 }, 'publication_graphql_started');
+      try {
+        const execute = async (api: InstagramApi) => {
+          const acquiredAt = Date.now();
+          structuredLogger().info({ event: 'publication_graphql_session_acquired', shortcode,
+            queueWaitMs: acquiredAt - started }, 'publication_graphql_session_acquired');
+          if (!api.graphql) throw new ContentUnavailable('graphql_transport_unavailable');
+          if (cachedMedia) {
+            structuredLogger().info({ event: 'publication_graphql_metadata_reused', shortcode,
+              source: 'stored_mapping', metadataRequests: 0 }, 'publication_graphql_metadata_reused');
+            return collect(api, INSTAGRAM_WEB_APP_ID, cachedMedia);
+          }
+          const payload = await api.graphql('post_metadata', { shortcode });
+          const item = payload.data?.xdt_api__v1__media__shortcode__web_info?.items?.[0];
+          const parsed = parseMedia(item);
+          if (!parsed || parsed.shortcode !== shortcode) throw new ContentUnavailable('graphql_media_not_exposed');
+          const media: Media = { ...parsed, type: parsed.type === 'reel' ? 'reel' : type };
+          await this.database.saveMedia(media);
+          structuredLogger().info({ event: 'publication_graphql_metadata', shortcode,
+            durationMs: Date.now() - acquiredAt, metrics: media.metrics }, 'publication_graphql_metadata');
+          return collect(api, INSTAGRAM_WEB_APP_ID, media);
+        };
+        const api = this.publicationApi.getStore();
+        return api ? await execute(api) : await this.withSession('collection', session => session.runApi(execute, 'collection', true));
+      } finally {
+        structuredLogger().info({ event: 'publication_graphql_finished', shortcode,
+          durationMs: Date.now() - started },
+          'publication_graphql_finished');
       }
-      const exposed = observed.get(shortcode);
-      if (!exposed) throw new ContentUnavailable('browser_media_not_exposed');
-      const media: Media = { ...exposed, type: exposed.type === 'reel' ? 'reel' : type, fetchedAt: new Date().toISOString() };
-      await this.database.saveMedia(media);
-      return collect(page, INSTAGRAM_WEB_APP_ID, media);
-    }, page => page.on('response', response => {
-      const url = new URL(response.url());
-      if (url.hostname !== 'www.instagram.com' || !/graphql|\/api\/v1\//.test(url.pathname) ||
-          !response.headers()['content-type']?.includes('json')) return;
-      pending.push(response.json().then(payload => {
-        for (const media of extractMedia(payload, shortcode)) observed.set(media.shortcode, media);
-      }).catch(() => undefined));
-    }));
+    }, priority);
+    return turn.finally(() => { this.pendingPublications--; });
   }
 
   async searchTerm(id: string, rawLimit?: string) {
@@ -461,7 +734,7 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
   async analyze(rawShortcode: string, type: 'post' | 'reel', rawLimit?: string): Promise<MediaAnalysis> {
     const limit = this.engagementLimit(rawLimit, 200);
     return this.mediaPage(rawShortcode, type, async (page, appId, media) => {
-      const comments = await this.collectComments(page, appId, media.shortcode, limit, true);
+      const comments = await this.collectComments(page, media);
       const likes = await this.collectLikes(page, appId, media.shortcode, limit, media.metrics?.likeCount ?? null);
       return { media, comments, likes };
     });
@@ -474,10 +747,11 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
   }
 
   async comments(shortcode: string, rawLimit?: string): Promise<CommentsResult> {
-    const limit = this.engagementLimit(rawLimit, 200);
+    this.engagementLimit(rawLimit, 200);
     const progress = await this.database.commentProgress(shortcode);
+    const stored = await this.database.collection('posts').findOne({ _id: validateShortcode(shortcode) } as any, { projection: { media: 1 } });
     return this.mediaPage(shortcode, progress.type,
-      (page, appId, media) => this.collectComments(page, appId, media.shortcode, limit, true));
+      (page, appId, media) => this.collectComments(page, media), stored?.media as Media | undefined);
   }
 
   async likes(shortcode: string, rawLimit?: string): Promise<LikesResult> {
@@ -485,119 +759,26 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
     return this.mediaPage(shortcode, 'post', (page, appId, media) => this.collectLikes(page, appId, media.shortcode, limit, media.metrics?.likeCount ?? null));
   }
 
-  private async collectComments(page: InstagramTransport, appId: string | undefined, shortcode: string, limit: number,
-    resume = false): Promise<CommentsResult> {
-    const geography=await this.database.geography(shortcode);
-    if(geography?.status==='excluded'){
-      const unavailable:CollectionCoverage={status:'unavailable',collected:0,nextCursor:null,reason:`geographic_filter:${geography.reason}`};
-      const filtered:CommentsResult={shortcode,comments:[],coverage:unavailable,repliesCoverage:unavailable,partial:true};
-      await this.database.saveComments(shortcode,[],filtered);return filtered;
+  private async collectComments(transport: InstagramTransport, media: Media): Promise<CommentsResult> {
+    const shortcode = media.shortcode;
+    const geography = await this.database.geography(shortcode);
+    if (geography?.status === 'excluded') {
+      const unavailable: CollectionCoverage = { status: 'unavailable', collected: 0, nextCursor: null,
+        reason: `geographic_filter:${geography.reason}` };
+      const filtered: CommentsResult = { shortcode, comments: [], coverage: unavailable,
+        repliesCoverage: unavailable, partial: true };
+      await this.database.saveComments(shortcode, [], filtered);
+      return filtered;
     }
-    const progress = resume ? await this.database.commentProgress(shortcode) : null;
-    const comments = new Map<string, Comment>((progress?.comments ?? []).map(comment => [comment.id, comment]));
-    const targetCount = comments.size + limit;
-    const coverage: CollectionCoverage = progress?.coverage?.status === 'complete'
-      ? { ...progress.coverage } : { status: 'partial', collected: 0,
-        nextCursor: progress?.coverage?.nextCursor ?? null, reason: 'limit_reached' };
-    const threads = structuredClone(progress?.repliesCoverage?.threads ?? {});
-    const repliesCoverage: CollectionCoverage = { status: 'partial', collected: 0, nextCursor: null,
-      threads, reason: 'not_fully_enumerated' };
-    const result = (): CommentsResult => ({ shortcode, comments: [...comments.values()], coverage: { ...coverage, collected: comments.size }, repliesCoverage: structuredClone(repliesCoverage), partial: coverage.status !== 'complete' || repliesCoverage.status !== 'complete' });
-    const mediaId = shortcodeToMediaId(shortcode);
-    let cursor: string | null = progress?.coverage?.nextCursor ?? null;
-    let cursorName: 'min_id' | 'max_id' = progress?.coverage?.cursorName ?? 'min_id';
-    const visited = new Set<string>();
-    let remainingPages = 8;
-    for (; coverage.status !== 'complete' && remainingPages > 0 && comments.size < targetCount;) {
-      remainingPages--;
-      const query = new URLSearchParams({ can_support_threading: 'true', sort_order: 'popular' });
-      if (cursor) query.set(cursorName, cursor);
-      try {
-        const payload = await instagramJson(page, `/api/v1/media/${mediaId}/comments/?${query}`, appId);
-        if (!Array.isArray(payload.comments)) throw new ContentUnavailable('comments_not_exposed');
-        const parsed = parseComments(payload.comments, shortcode);
-        for (const comment of parsed) {
-          const previous = comments.get(comment.id);
-          if (previous && comment.replyCount != null && previous.replyCount !== comment.replyCount)
-            threads[comment.id] = { complete: false, nextCursor: null, cursorName: 'max_id' };
-          comments.set(comment.id, comment);
-        }
-        // Only an explicit exhausted connection can replace a reply request.
-        // Matching counters alone do not prove that pagination has ended.
-        for (const raw of payload.comments) {
-          const connection = raw?.edge_threaded_comments;
-          const parent = parsed.find(comment => !comment.parentId && comment.id === String(raw?.pk ?? raw?.id));
-          if (!parent || connection?.page_info?.has_next_page !== false || !Array.isArray(connection.edges)) continue;
-          const loaded = parsed.filter(comment => comment.parentId === parent.id).length;
-          if (Number.isSafeInteger(connection.count) && connection.count >= 0 && loaded === connection.count)
-            threads[parent.id] = { complete: true, nextCursor: null, cursorName: 'max_id' };
-        }
-        const next = payload.next_min_id ?? payload.next_max_id;
-        cursorName = payload.next_min_id != null ? 'min_id' : 'max_id';
-        cursor = typeof next === 'string' && next ? next : null;
-        coverage.nextCursor = cursor;
-        coverage.cursorName = cursorName;
-        const hasMore = payload.has_more_comments === true || payload.has_more_headload_comments === true;
-        const ended = !hasMore && ((payload.has_more_comments === false && payload.has_more_headload_comments === false) ||
-          !cursor && (payload.has_more_comments === false || payload.has_more_headload_comments === false));
-        if (ended) {
-          coverage.status = 'complete'; coverage.reason = null; coverage.nextCursor = null;
-        } else if (!cursor) coverage.reason = 'pagination_not_exposed';
-        else if (visited.has(cursor)) coverage.reason = 'pagination_stalled';
-        await this.database.saveComments(shortcode, parsed, result());
-        if (coverage.status === 'complete' || !cursor || visited.has(cursor)) break;
-        visited.add(cursor);
-      } catch (error) {
-        if (!(error instanceof ContentUnavailable)) throw error;
-        coverage.status = comments.size ? 'partial' : 'unavailable'; coverage.reason = error.reason; break;
-      }
-    }
-    let allReplies = coverage.status === 'complete';
-    for (const parent of coverage.status === 'complete' ? [...comments.values()].filter(c => !c.parentId) : []) {
-      const loaded = [...comments.values()].filter(c => c.parentId === parent.id).length;
-      const thread = threads[parent.id] ??= { complete: parent.replyCount === 0 && loaded === 0,
-        nextCursor: null, cursorName: 'max_id' };
-      if (thread.complete) continue;
-      let next: string | null = thread.nextCursor;
-      let cursorName: 'min_id' | 'max_id' = thread.cursorName;
-      const seen = new Set<string>();
-      if (next) seen.add(next);
-      for (; remainingPages > 0 && comments.size < targetCount;) {
-        remainingPages--;
-        try {
-          const query = new URLSearchParams({ is_chronological: 'true', paging_direction: 'view_more' });
-          if (next) query.set(cursorName, next);
-          const payload = await instagramJson(page,
-            `/api/v1/media/${mediaId}/comments/${parent.id}/child_comments/?${query}`, appId);
-          const items = payload.child_comments ?? payload.comments;
-          if (!Array.isArray(items)) throw new ContentUnavailable('replies_not_exposed');
-          const parsed = items.map(item => parseComment(item,parent.id,shortcode)).filter((c): c is Comment => !!c);
-          for (const c of parsed) comments.set(c.id,c);
-          cursorName = typeof payload.next_min_id === 'string' ? 'min_id' : 'max_id';
-          const cursor = payload.next_min_id ?? payload.next_max_id;
-          next = typeof cursor === 'string' && cursor ? cursor : null;
-          const hasMore = payload.has_more_tail_child_comments === true || payload.has_more_head_child_comments === true;
-          const ended = !hasMore && ((payload.has_more_tail_child_comments === false &&
-            payload.has_more_head_child_comments === false) ||
-            !next && (payload.has_more_tail_child_comments === false || payload.has_more_head_child_comments === false));
-          thread.complete = ended;
-          thread.nextCursor = ended ? null : next;
-          thread.cursorName = cursorName;
-          if (!ended && !next) repliesCoverage.reason = 'reply_pagination_not_exposed';
-          else if (!ended && seen.has(next!)) repliesCoverage.reason = 'reply_pagination_stalled';
-          await this.database.saveComments(shortcode,parsed,result());
-          if (ended || !next || seen.has(next)) break;
-          seen.add(next);
-        } catch (error) { if (!(error instanceof ContentUnavailable)) throw error; repliesCoverage.reason=error.reason; break; }
-      }
-      if (!thread.complete) allReplies = false;
-    }
-    repliesCoverage.collected = [...comments.values()].filter(c => c.parentId).length;
-    if (!allReplies && remainingPages === 0) repliesCoverage.reason = 'turn_budget_exhausted';
-    if (allReplies) { repliesCoverage.status = 'complete'; repliesCoverage.reason = null; }
-    const final = { ...result(), finalSnapshot: !resume };
-    await this.database.saveComments(shortcode,final.comments,final);
-    return final;
+    if (!('json' in transport) || !transport.graphql) throw new ContentUnavailable('graphql_transport_unavailable');
+    const progress = await this.database.commentProgress(shortcode);
+    const result = await collectGraphqlComments(transport, media, progress,
+      capture => this.database.saveComments(shortcode, capture.comments, capture));
+    structuredLogger().info({ event: 'publication_graphql_comments', shortcode,
+      collected: result.comments.length, expected: media.metrics?.commentCount,
+      reported: result.coverage.reportedCount, commentsStatus: result.coverage.status,
+      repliesStatus: result.repliesCoverage.status, reason: result.coverage.reason }, 'publication_graphql_comments');
+    return result;
   }
 
   private async collectLikes(page: InstagramTransport, appId: string | undefined, shortcode: string, limit: number, total: number | null): Promise<LikesResult> {
@@ -641,6 +822,7 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
       const shared = await login.coordination.gate.status();
       const authenticationBlocked = local.state === 'blocked' && local.lastError !== 'instagram_rate_limited';
       const useShared = local.state !== 'authenticating' && !authenticationBlocked &&
+        (!local.lastError || local.lastError === 'instagram_rate_limited') &&
         (shared.state !== 'ready' || local.lastError === 'instagram_rate_limited');
       const status = { ...local, id: `login-${index + 1}`, ...(useShared ? {
         state: shared.state === 'ready' ? 'uninitialized' : shared.state,
@@ -658,9 +840,18 @@ export class InstagramService implements OnModuleInit, OnModuleDestroy {
 
   async readSessionStatus(account?: string) {
     if (account) validateUsername(account);
-    const logins = await this.loginStatuses();
+    let logins = await this.loginStatuses();
+    if (logins.length && !logins.some(status => loginAvailable(status, 'collection'))) {
+      // Status reads drive every queue lane. A network recovery probe must not
+      // hold up scheduling metrics or unrelated profiles while it waits on Tor.
+      void this.activateTorWhenExhausted(logins).catch(() => {
+        this.logger.warn('Instagram recovery probe deferred');
+      });
+    }
     if (!logins.length) return this.session.readStatus();
-    const available = logins.find(status => loginAvailable(status, 'metrics'));
+    const active = logins[this.rotation.active];
+    const available = active && loginAvailable(active, 'metrics') ? active
+      : logins.find(status => loginAvailable(status, 'metrics'));
     const earliest = [...logins].sort((a, b) =>
       (Date.parse(a.nextRetryAt || '') || Infinity) - (Date.parse(b.nextRetryAt || '') || Infinity))[0];
     return { ...(available ?? earliest), configuredLogins: logins.length, logins };

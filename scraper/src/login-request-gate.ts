@@ -10,7 +10,9 @@ import { positiveInteger } from './config';
 
 export interface RequestGate {
   check?(): void;
-  run<T>(priority: 'metrics' | 'collection', operation: () => Promise<T>, confirmsRecovery?: boolean): Promise<T>;
+  yieldToMetrics?(): Promise<void>;
+  run<T>(priority: 'metrics' | 'collection', operation: () => Promise<T>, confirmsRecovery?: boolean,
+    verifiedOperation?: string): Promise<T>;
 }
 
 // All admission/state transitions are atomic and use the Redis clock. The keys have no TTL:
@@ -22,7 +24,7 @@ local op, token, priority = ARGV[1], ARGV[2], ARGV[3]
 local base, cooldown = tonumber(ARGV[4]), tonumber(ARGV[5])
 local budget = tonumber(ARGV[8])
 local function num(field) return tonumber(redis.call('HGET', KEYS[1], field) or '0') end
-local function state() return {now, num('pausedUntil'), num('nextAt'), num('failures'), num('recovering'), math.max(base,num('interval'))} end
+local function state() return {now, num('pausedUntil'), num('nextAt'), num('failures'), num('recovering'), math.max(base,num('interval')), redis.call('HGET',KEYS[1],'lastOperation') or '', redis.call('HGET',KEYS[1],'lastVariables') or '{}'} end
 if op == 'init' then
   if redis.call('HSETNX',KEYS[1],'initialized',1) == 1 then
     local untilAt, failures = tonumber(ARGV[6]), tonumber(ARGV[7])
@@ -31,7 +33,13 @@ if op == 'init' then
   return state()
 end
 if op == 'status' then return state() end
-if op == 'browser-verified' then
+if op == 'metrics-waiting' then
+  redis.call('ZREMRANGEBYSCORE',KEYS[2],'-inf',now)
+  return {redis.call('ZCARD',KEYS[2])}
+end
+if op == 'browser-verified' or op == 'transport-verified' then
+  local lastOperation = redis.call('HGET',KEYS[1],'lastOperation') or ''
+  if op == 'transport-verified' and lastOperation ~= '' and lastOperation ~= ARGV[9] then return {0} end
   local capturedAt = tonumber(ARGV[6])
   -- Only fresh evidence collected after the last restriction can release it.
   -- A concurrent operation/newer restriction must never be overwritten.
@@ -66,6 +74,7 @@ if op == 'renew' then
 end
 local interval = math.max(base,num('interval'))
 if op == 'limited' then
+  redis.call('HSET',KEYS[1],'lastOperation',ARGV[9],'lastVariables',ARGV[10])
   local failures = num('failures')+1
   local delay = math.max(tonumber(ARGV[6]),math.min(cooldown*2^math.min(failures-1,10),86400000))
   interval = math.min(base*8,interval*2)
@@ -99,10 +108,10 @@ export class LoginRequestGate implements RequestGate {
     const hash = createHash('sha256').update(identity).digest('hex');
     this.keys = [`instagram:login:{${hash}}:requests`, `instagram:login:{${hash}}:metrics`];
   }
-  private async transition(op: string, token = '', priority = '', extra = 0, failures = 0) {
+  private async transition(op: string, token = '', priority = '', extra = 0, failures = 0, operation = '', variables = '{}') {
     try {
       return await this.store.eval(TRANSITION, 2, ...this.keys, op, token, priority,
-        this.intervalMs, this.cooldownMs, extra, failures, this.requestsPerHour) as Array<string | number>;
+        this.intervalMs, this.cooldownMs, extra, failures, this.requestsPerHour, operation, variables) as Array<string | number>;
     } catch {
       // No local fallback: a Redis outage must never remove the shared limit.
       throw authException('instagram_request_coordination_unavailable', undefined, new Date(Date.now() + 60_000).toISOString());
@@ -112,11 +121,12 @@ export class LoginRequestGate implements RequestGate {
     await this.transition('init', '', '', pausedUntil, failures);
   }
   async status() {
-    const [now, pausedUntil, , failures, recovering, interval] = (await this.transition('status')).map(Number);
+    const result = await this.transition('status');
+    const [now, pausedUntil, , failures, recovering, interval] = result.slice(0, 6).map(Number);
     return { state: pausedUntil > now ? 'cooldown' : recovering ? 'recovering' : 'ready',
       nextRetryAt: pausedUntil > now ? new Date(pausedUntil).toISOString() : null,
       lastError: pausedUntil > now || recovering ? 'instagram_rate_limited' : null,
-      failures, requestIntervalMs: interval };
+      failures, requestIntervalMs: interval, lastOperation: String(result[6] ?? ''), lastVariables: String(result[7] ?? '{}') };
   }
   async confirmBrowserRecovery(capturedAt: string) {
     const at = Date.parse(capturedAt);
@@ -126,10 +136,25 @@ export class LoginRequestGate implements RequestGate {
     if (confirmed) logger().info({ event: 'instagram_browser_recovery_confirmed', capturedAt }, 'instagram_browser_recovery_confirmed');
     return confirmed;
   }
+  async confirmTransportRecovery(startedAt: string, operation = 'profile_metadata') {
+    const at = Date.parse(startedAt);
+    if (!Number.isFinite(at)) return false;
+    const result = await this.transition('transport-verified', '', '', at, 0, operation);
+    const confirmed = Number(result[0]) === 1;
+    if (confirmed) logger().info({ event: 'instagram_tor_recovery_confirmed', startedAt },
+      'instagram_tor_recovery_confirmed');
+    return confirmed;
+  }
   check() {
     if (this.closed || this.active.getStore()?.lost) throw authException('instagram_request_coordination_lost');
   }
-  async run<T>(priority: 'metrics' | 'collection', operation: () => Promise<T>, confirmsRecovery = priority === 'metrics'): Promise<T> {
+  async yieldToMetrics() {
+    if (!this.active.getStore()) return;
+    if (Number((await this.transition('metrics-waiting'))[0]) > 0)
+      throw authException('instagram_metrics_pending', undefined, new Date(Date.now() + 5000).toISOString());
+  }
+  async run<T>(priority: 'metrics' | 'collection', operation: () => Promise<T>, confirmsRecovery = priority === 'metrics',
+    verifiedOperation?: string): Promise<T> {
     this.check();
     if (this.active.getStore()) return operation();
     const token = randomUUID();
@@ -153,9 +178,12 @@ export class LoginRequestGate implements RequestGate {
       try {
         const result = await this.active.run(lease, operation);
         if (lease.lost) throw authException('instagram_request_coordination_lost');
-        const finished = await this.transition('success', token, confirmsRecovery ? priority : 'collection');
+        const blockedOperation = recovering ? (await this.status()).lastOperation : '';
+        const verified = confirmsRecovery && (!recovering || Boolean(verifiedOperation) &&
+          (!blockedOperation || blockedOperation === verifiedOperation));
+        const finished = await this.transition('success', token, verified ? priority : 'collection');
         if (finished.length === 1) throw authException('instagram_request_coordination_lost');
-        if (recovering && confirmsRecovery) logger().info({ event: 'instagram_login_recovered',
+        if (recovering && verified) logger().info({ event: 'instagram_login_recovered',
           component: 'login-requests' }, 'instagram_login_recovered');
         return result;
       } catch (error) {
@@ -166,7 +194,8 @@ export class LoginRequestGate implements RequestGate {
           body && typeof body === 'object' && 'nextRetryAt' in body && typeof body.nextRetryAt === 'string'
             ? Math.max(0, Date.parse(body.nextRetryAt) - Date.now()) : 0;
         const state = await this.transition(rateLimited ? 'limited' : 'error', token, priority,
-          Number.isFinite(retryMs) ? retryMs : 0);
+          Number.isFinite(retryMs) ? retryMs : 0, 0, error instanceof AuthFailure ? error.operation ?? '' : '',
+          error instanceof AuthFailure ? JSON.stringify(error.variables ?? {}) : '{}');
         if (rateLimited) {
           const nextRetryAt = Number(state[1]) > 0 ? new Date(Number(state[1])).toISOString() : null;
           logger().warn({ event: 'instagram_login_paused', component: 'login-requests',

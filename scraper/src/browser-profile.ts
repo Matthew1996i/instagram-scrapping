@@ -6,7 +6,7 @@ import { AuthFailure, SessionExpired } from './auth-errors';
 import { retryAfterMs } from './collection-pacing';
 
 // Hydration/GraphQL envelopes change; only accept the requested user's exact integer counts.
-export function browserProfileUser(payload: unknown, username: string): Record<string, any> | null {
+export function browserProfileUser(payload: unknown, username: string, expectedId?: string): Record<string, any> | null {
   const pending: unknown[] = [payload];
   let best: Record<string, any> | null = null;
   let bestScore = -1;
@@ -16,9 +16,10 @@ export function browserProfileUser(payload: unknown, username: string): Record<s
     if (!value || typeof value !== 'object') continue;
     if (Array.isArray(value)) { pending.push(...value.slice(0, 5000)); continue; }
     const node = value as Record<string, any>;
-    if (typeof node.username === 'string' && node.username.toLowerCase() === username.toLowerCase()) {
+    const verifiedId = expectedId && /^\d+$/.test(expectedId) && String(node.pk ?? node.id ?? '') === expectedId;
+    if (typeof node.username === 'string' && (node.username.toLowerCase() === username.toLowerCase() || verifiedId)) {
       for (const [key, item] of Object.entries(node)) if (item != null && item !== "") fields[key] = item;
-      const counts = profileCounts(node, username);
+      const counts = profileCounts(node, node.username);
       const score = Number(counts.followers !== null) * 10 + Number(counts.following !== null) * 10 +
         Number(typeof node.biography === 'string') + Number(typeof node.full_name === 'string');
       if (score > bestScore) { best = node; bestScore = score; }

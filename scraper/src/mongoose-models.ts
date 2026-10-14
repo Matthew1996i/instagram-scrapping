@@ -2,7 +2,7 @@ import { mappingCheckpointSchema, mappingDivergenceSchema } from './mapping-sche
 import { Schema, type Connection } from 'mongoose';
 
 export type RegisteredProfileRecord = {
-  _id: string; username: string; source: 'instagram'; enabled: boolean;
+  _id: string; username: string; instagram_username?: string; source: 'instagram'; enabled: boolean;
   next_run_at: string; updated_at: string; created_at?: string;
 };
 export type JevSettingsRecord = {
@@ -41,7 +41,7 @@ const options = { strict: false, versionKey: false, autoIndex: false } as const;
 export function createDomainModels(connection: Connection) {
   const registrations = connection.model<RegisteredProfileRecord>('RegisteredProfile', new Schema({
     _id: String, username: { type: String, required: true }, source: { type: String, enum: ['instagram'] },
-    enabled: Boolean, next_run_at: String, updated_at: String, created_at: String,
+    instagram_username: String, enabled: Boolean, next_run_at: String, updated_at: String, created_at: String,
   }, options), 'registered_profiles');
   const settings = connection.model<JevSettingsRecord>('JevSettings', new Schema({
     _id: String, encrypted: Schema.Types.Mixed, updatedAt: String,

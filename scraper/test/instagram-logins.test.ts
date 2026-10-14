@@ -30,9 +30,9 @@ test('malformed credential lists fail without revealing their values', () => {
   }
 });
 
-test('rotation alternates available logins and skips paused or blocked ones', () => {
+test('rotation keeps the active login and switches when paused or blocked', () => {
   const rotation = new LoginRotation();
-  assert.deepEqual([1, 2, 3, 4].map(() => rotation.choose([ready, ready], 'collection')), [0, 1, 0, 1]);
+  assert.deepEqual([1, 2, 3, 4].map(() => rotation.choose([ready, ready], 'collection')), [0, 0, 0, 0]);
   const cooldown = { ...ready, state: 'cooldown', nextRetryAt: new Date(Date.now()+60000).toISOString() };
   assert.equal(rotation.choose([cooldown, ready], 'collection'), 1);
   assert.equal(rotation.choose([ready, { ...ready, state: 'blocked' }], 'collection'), 0);
@@ -62,7 +62,7 @@ test('each task retains its assigned login across multiple operations', async ()
     assigned.push([first, second]);
   });
   await Promise.all([task(), task()]);
-  assert.deepEqual(assigned.sort(), [[0, 0], [1, 1]]);
+  assert.deepEqual(assigned.sort(), [[0, 0], [0, 0]]);
 });
 
 test('rotation admits expired cooldowns while retaining future pauses and blocked accounts', () => {

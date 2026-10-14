@@ -1,5 +1,7 @@
 export interface Profile {
   username: string;
+  instagramId?: string;
+  profileMappedAt?: string;
   url: string;
   title: string | null;
   description: string | null;
@@ -108,6 +110,9 @@ export interface CollectionCoverage {
   cursorName?: 'min_id' | 'max_id';
   threads?: Record<string, { complete: boolean; nextCursor: string | null; cursorName: 'min_id' | 'max_id' }>;
   reason: string | null;
+  transport?: 'graphql';
+  reportedCount?: number | null;
+  paginationComplete?: boolean;
 }
 
 export interface CommentsResult {

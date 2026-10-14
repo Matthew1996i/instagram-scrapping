@@ -1,4 +1,4 @@
-import type { Page } from 'playwright';
+import type { APIRequestContext, Page } from 'playwright';
 import { AuthFailure, SessionExpired } from './auth-errors';
 import { pace, retryAfterMs } from './collection-pacing';
 
@@ -8,15 +8,31 @@ export class ContentUnavailable extends Error {
 
 export interface InstagramApi {
   json(path: string): Promise<Record<string, any>>;
+  graphql?(operation: 'post_metadata' | 'post_comments' | 'comment_replies' | 'profile_metadata' | 'profile_posts', variables: Record<string, unknown>): Promise<Record<string, any>>;
 }
 export type InstagramTransport = Page | InstagramApi;
 
+export function responseRedirectPath(location?: string): string | undefined {
+  if (!location) return undefined;
+  try { return new URL(location, 'https://www.instagram.com').pathname; } catch { return undefined; }
+}
+
+export async function requireAuthenticatedSession(context: APIRequestContext): Promise<void> {
+  const { cookies } = await context.storageState();
+  if (!cookies.some(cookie => cookie.name === 'sessionid' && cookie.value &&
+    ['.instagram.com', 'instagram.com', 'www.instagram.com'].includes(cookie.domain) &&
+    (cookie.expires === -1 || cookie.expires * 1000 > Date.now()))) throw new SessionExpired();
+}
+
 export function contentResponse(result: { status: number; data: Record<string, any> | null;
-  expired?: boolean; retryAfter?: string | null }): Record<string, any> {
-  if (result.expired || result.data?.message === 'login_required') throw new SessionExpired();
+  expired?: boolean; retryAfter?: string | null; redirectPath?: string }): Record<string, any> {
+  if (result.expired || result.redirectPath?.startsWith('/accounts/login') || result.data?.message === 'login_required') throw new SessionExpired();
+  if (/^\/(?:challenge|checkpoint)\//.test(result.redirectPath ?? ''))
+    throw new AuthFailure('identity_verification_required', 'verification', true);
   if (result.data?.challenge || result.data?.message === 'challenge_required') throw new AuthFailure('identity_verification_required', 'verification', true);
-  if (result.status === 429 || result.status === 403 || result.data?.message === 'feedback_required' || result.data?.spam === true)
+  if (result.status === 429 || result.data?.message === 'feedback_required' || result.data?.spam === true)
     throw new AuthFailure('instagram_rate_limited', undefined, false, retryAfterMs(result.retryAfter));
+  if (result.status === 403) throw new ContentUnavailable('content_access_denied');
   if (result.status !== 200 || !result.data || result.data.status === 'fail')
     throw new ContentUnavailable(result.status === 404 ? 'content_not_exposed' : 'content_request_failed');
   return result.data;

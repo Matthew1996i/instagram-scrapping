@@ -1,5 +1,5 @@
 import { BadRequestException, HttpException, Injectable, NotFoundException, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { Queue, Worker } from 'bullmq';
 import type { Document, Filter } from 'mongodb';
 import { MongoDatabaseService } from './database.mongo.service';
@@ -7,17 +7,23 @@ import { InstagramService } from './instagram.service';
 import { positiveInteger, validateShortcode, validateUsername } from './config';
 import { logger, requestContext } from './logging';
 import { JevService } from './jev.service';
+import { PUBLICATION_BATCH_SIZE } from './publication-batch-queue';
 import { nextProfilePublication } from './profile-collection-plan';
 import { publicationReady } from './publication-readiness';
 import { dedicatedMetricFilter, metricCollectionDue } from './profile-metrics';
 import { mappingRetry } from './mapping-retry';
 import type { Profile } from './instagram.types';
+import { ScrapingEventsService } from './scraping-events.service';
+import { handleScrapingEvent } from './scraping-event-handler';
+import { releaseWork, renewWork, reserveWork } from './work-reservation';
+import { recoverMetricJobs } from './metric-job-recovery';
+import { loginAvailable } from './instagram-logins';
 
-export type JobKind = 'profile' | 'feed' | 'post' | 'reel' | 'comments' | 'likes' | 'term' | 'social' | 'analysis' | 'metrics';
+export type JobKind = 'profile' | 'profile_posts' | 'feed' | 'post' | 'reel' | 'comments' | 'likes' | 'term' | 'social' | 'analysis' | 'metrics' | 'media';
 type Job = Document & { _id: string; id: string; kind: JobKind; target: string; item_limit: number;
   dedupe_key: string; state: 'queued' | 'running' | 'completed' | 'failed'; attempts: number;
   max_attempts: number; available_at: string; lease_until: string | null; owner: string | null;
-  priority: number; result?: unknown; last_error: string | null; request_id?: string;
+  priority: number; result?: unknown; last_error: string | null; request_id?: string; retry_failures?: number;
   analysis_origin?: 'initial' | 'manual';
   account?: string;
   created_at: string; updated_at: string };
@@ -25,16 +31,16 @@ const iso = () => new Date().toISOString();
 const later = (seconds: number) => new Date(Date.now() + seconds * 1000).toISOString();
 
 export function jobParameters(kind: JobKind, target: string, rawLimit?: string) {
-  if (!['profile', 'feed', 'post', 'reel', 'comments', 'likes', 'term', 'social', 'analysis', 'metrics'].includes(kind)) throw new BadRequestException('Invalid job kind');
-  if (kind === 'profile' || kind === 'social' || kind === 'analysis' || kind === 'metrics') target = validateUsername(target);
+  if (!['profile', 'profile_posts', 'feed', 'post', 'reel', 'comments', 'likes', 'term', 'social', 'analysis', 'metrics', 'media'].includes(kind)) throw new BadRequestException('Invalid job kind');
+  if (kind === 'profile' || kind === 'profile_posts' || kind === 'social' || kind === 'analysis' || kind === 'metrics') target = validateUsername(target);
   else if (kind === 'term') { if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(target)) throw new BadRequestException('Invalid term ID'); }
   else if (kind !== 'feed') target = validateShortcode(target);
   else target = '';
   const engagement = ['post', 'reel', 'comments', 'likes'].includes(kind);
   const limit = rawLimit === undefined ? (engagement ? 200 : 50) : Number(rawLimit);
-  if (!Number.isSafeInteger(limit) || limit < 1 || limit > (kind === 'profile' ? 2000 : engagement ? 1000 : 200))
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > (['profile', 'profile_posts'].includes(kind) ? 2000 : engagement ? 1000 : 200))
     throw new BadRequestException('Invalid limit');
-  return { kind, target, limit, key: kind === 'profile' ? `profile:${target}` : `${kind}:${target}:${limit}` };
+  return { kind, target, limit, key: ['profile', 'profile_posts'].includes(kind) ? `${kind}:${target}` : `${kind}:${target}:${limit}` };
 }
 
 @Injectable()
@@ -44,7 +50,10 @@ export class MongoQueueService implements OnApplicationBootstrap, OnModuleDestro
   private readonly maxAttempts = positiveInteger(process.env.QUEUE_MAX_ATTEMPTS, 5, 'QUEUE_MAX_ATTEMPTS');
   private timer?: NodeJS.Timeout;
   private active?: Promise<void>;
+  private wakePending = false;
   private stopping = false;
+  private mediaScanAfter = 0;
+  private planning?: ReturnType<MongoQueueService['buildRegisteredPlan']>;
   private queue?: Queue;
   private analysisQueue?: Queue;
   private metricsQueue?: Queue;
@@ -57,10 +66,12 @@ export class MongoQueueService implements OnApplicationBootstrap, OnModuleDestro
   private readonly queueName = process.env.QUEUE_NAME || 'instagram-collection';
 
   constructor(private readonly database: MongoDatabaseService, private readonly instagram: InstagramService,
-    private readonly jev: JevService) {}
+    private readonly jev: JevService, private readonly events: ScrapingEventsService) {
+    this.events.handle(event => handleScrapingEvent(event, this.database, this));
+  }
   private get jobs() { return this.database.collection<Job>('jobs'); }
 
-  private accountLane(account: string, lane: 'collection' | 'analysis' | 'metrics') {
+  private accountLane(account: string, lane: 'collection' | 'discovery' | 'analysis' | 'metrics') {
     const key = `${lane}:${validateUsername(account)}`;
     const existing = this.accountLanes.get(key);
     if (existing) return existing;
@@ -68,7 +79,7 @@ export class MongoQueueService implements OnApplicationBootstrap, OnModuleDestro
     const queue = new Queue(name, { connection: { ...this.redisConnection,
       maxRetriesPerRequest: 1, enableOfflineQueue: false } });
     const worker = new Worker(name, job => this.processJob(String(job.data.id), lane, account), {
-      connection: { ...this.redisConnection, maxRetriesPerRequest: null }, concurrency: 1,
+      connection: { ...this.redisConnection, maxRetriesPerRequest: null }, concurrency: lane === 'collection' ? PUBLICATION_BATCH_SIZE : 1,
       ...(lane === 'collection' ? { limiter: { max: 1,
         duration: 1 } } : {}),
       lockDuration: 120_000, maxStalledCount: 2,
@@ -82,7 +93,7 @@ export class MongoQueueService implements OnApplicationBootstrap, OnModuleDestro
   }
 
   private async accountFor(kind: JobKind, target: string): Promise<string | undefined> {
-    if (['profile', 'metrics', 'social', 'analysis'].includes(kind)) {
+    if (['profile', 'profile_posts', 'metrics', 'social', 'analysis'].includes(kind)) {
       const registration = await this.database.collection<Document & { _id: string }>('registered_profiles')
         .findOne({ _id: `instagram:${target}`, enabled: true }, { projection: { username: 1 } });
       return registration ? target : undefined;
@@ -134,6 +145,18 @@ export class MongoQueueService implements OnApplicationBootstrap, OnModuleDestro
     await this.removePrematureRegisteredJobs();
     for (const registration of registrations) {
       const username = String(registration.username);
+      const profile = await this.database.collection<Document & { _id: string }>('profiles').findOne({ _id: username },
+        { projection: { discoveryComplete: 1, profileMappedAt: 1 } });
+      const lastDiscovery = await this.jobs.findOne({ kind: { $in: ['profile', 'profile_posts'] }, target: username },
+        { sort: { created_at: -1 }, projection: { state: 1, last_error: 1 } });
+      const activeDiscovery = await this.jobs.findOne({ kind: 'profile_posts', target: username,
+        state: { $in: ['queued', 'running'] } }, { projection: { _id: 1 } });
+      if (profile?.profileMappedAt && profile.discoveryComplete !== true && !activeDiscovery) {
+        await this.events.emit({ type: 'profile.mapped', username,
+          limit: Math.min(2000, positiveInteger(process.env.PROFILE_DISCOVERY_LIMIT, 2000, 'PROFILE_DISCOVERY_LIMIT')) });
+        this.log.info({ event: 'profile_discovery_resumed', username, reason: lastDiscovery?.last_error ?? 'checkpoint' },
+          'profile_discovery_resumed');
+      }
       await this.enqueueInitialAnalysis(username);
     }
     this.timer = setInterval(() => this.tick(), 5000);
@@ -141,11 +164,14 @@ export class MongoQueueService implements OnApplicationBootstrap, OnModuleDestro
     this.tick();
   }
 
+  wake(): void { this.tick(); }
   private tick(): void {
-    if (this.active || this.stopping) return;
+    if (this.stopping) return;
+    if (this.active) { this.wakePending = true; return; }
     this.active = this.dispatch().catch(error => this.log.warn({ error: error instanceof Error ? error.message : String(error) },
       'Queue temporarily unavailable; jobs remain persisted'))
-      .finally(() => { this.active = undefined; });
+      .finally(() => { this.active = undefined;
+        if (this.wakePending) { this.wakePending = false; this.tick(); } });
   }
   private async pauseMs(account?: string): Promise<number> {
     const session = await this.instagram.readSessionStatus(account);
@@ -186,11 +212,19 @@ export class MongoQueueService implements OnApplicationBootstrap, OnModuleDestro
   }
 
   async enqueue(kind: JobKind, target = '', rawLimit?: string, analysisOrigin?: 'initial' | 'manual',
-    preferredAccount?: string) {
+    preferredAccount?: string, eventId?: string) {
     const p = jobParameters(kind, target, rawLimit);
+    const hash = eventId && createHash('sha256').update(eventId).digest('hex').slice(0, 32);
+    const eventJobId = hash ? `${hash.slice(0, 8)}-${hash.slice(8, 12)}-${hash.slice(12, 16)}-${hash.slice(16, 20)}-${hash.slice(20)}` : undefined;
+    if (eventJobId) {
+      const previous = await this.jobs.findOne({ $or: [{ _id: eventJobId }, { sourceEventIds: eventId }] });
+      if (previous) return this.accepted(previous, false);
+    }
     const account = preferredAccount ?? await this.accountFor(kind, p.target);
-    if (kind === 'profile') {
-      const existing = await this.jobs.findOne({ kind, target: p.target,
+    if (kind === 'profile' || kind === 'profile_posts') {
+      const existing = eventId ? await this.jobs.findOneAndUpdate({ kind, target: p.target,
+        state: { $in: ['queued', 'running'] } }, { $addToSet: { sourceEventIds: eventId } },
+        { returnDocument: 'after', sort: { created_at: 1 } }) : await this.jobs.findOne({ kind, target: p.target,
         state: { $in: ['queued', 'running'] } }, { sort: { created_at: 1 } });
       if (existing) {
         if (account && existing.account !== account)
@@ -198,7 +232,9 @@ export class MongoQueueService implements OnApplicationBootstrap, OnModuleDestro
         return this.accepted(existing, false);
       }
     }
-    const active = await this.jobs.findOne({ dedupe_key: p.key, state: { $in: ['queued', 'running'] } });
+    const active = eventId ? await this.jobs.findOneAndUpdate({ dedupe_key: p.key,
+      state: { $in: ['queued', 'running'] } }, { $addToSet: { sourceEventIds: eventId } },
+      { returnDocument: 'after' }) : await this.jobs.findOne({ dedupe_key: p.key, state: { $in: ['queued', 'running'] } });
     if (active) {
       if (account && active.account !== account && active.state === 'queued' && !preferredAccount)
         await this.jobs.updateOne({ _id: active._id, state: 'queued' }, { $set: { account } });
@@ -206,7 +242,7 @@ export class MongoQueueService implements OnApplicationBootstrap, OnModuleDestro
         await this.jobs.updateOne({ _id: active._id }, { $set: { analysis_origin: 'manual' } });
       return this.accepted(active, false);
     }
-    let priority = kind === 'profile' || kind === 'term' || kind === 'feed' ? 1 : kind === 'social' || kind === 'analysis' ? 2 : 10;
+    let priority = kind === 'metrics' || kind === 'profile' || kind === 'profile_posts' || kind === 'term' || kind === 'feed' ? 1 : kind === 'social' || kind === 'analysis' ? 2 : 10;
     if (kind === 'profile' && account && !await this.database.collection<{ _id: string }>('profiles').findOne({ _id: p.target },
       { projection: { _id: 1 } })) priority = 0;
     if (priority === 10) {
@@ -218,22 +254,27 @@ export class MongoQueueService implements OnApplicationBootstrap, OnModuleDestro
           .findOne({ _id: `instagram:${source.slice(8)}`, enabled: true })) { priority = 1; break; }
       }
     }
+    if (kind === 'media') priority = 2;
     const created = iso();
     const retryPost = ['post', 'reel', 'comments'].includes(kind) ? await this.database.collection<{ _id: string;
       collectionRetryAt?: string }>('posts').findOne({ _id: p.target },
       { projection: { collectionRetryAt: 1 } }) : null;
-    const job: Job = { _id: randomUUID(), id: '', kind: p.kind, target: p.target, item_limit: p.limit,
+    const job: Job = { _id: eventJobId ?? randomUUID(), id: '', kind: p.kind, target: p.target, item_limit: p.limit,
       dedupe_key: p.key, state: 'queued', attempts: 0, max_attempts: this.maxAttempts,
       available_at: retryPost?.collectionRetryAt && retryPost.collectionRetryAt > created
         ? retryPost.collectionRetryAt : created, lease_until: null, owner: null, priority, last_error: null,
       request_id: requestContext.getStore()?.requestId, analysis_origin: kind === 'analysis' ? analysisOrigin : undefined,
       account,
+      ...(eventId ? { sourceEventIds: [eventId] } : {}),
       created_at: created, updated_at: created };
     job.id = job._id;
     try { await this.jobs.insertOne(job); }
     catch (error) {
       if ((error as { code?: number }).code !== 11000) throw error;
-      const concurrent = await this.jobs.findOne({ dedupe_key: p.key, state: { $in: ['queued', 'running'] } });
+      const concurrent = await this.jobs.findOne({ $or: [
+        ...(eventJobId ? [{ _id: eventJobId }] : []),
+        { dedupe_key: p.key, state: { $in: ['queued', 'running'] } },
+      ] });
       if (!concurrent) throw error;
       return this.accepted(concurrent, false);
     }
@@ -250,22 +291,29 @@ export class MongoQueueService implements OnApplicationBootstrap, OnModuleDestro
   async cancelProfileJobs(username: string): Promise<void> {
     const name = validateUsername(username);
     await this.jobs.updateMany({ state: 'queued', $or: [
-      { account: name }, { target: name, kind: { $in: ['profile', 'metrics', 'analysis', 'social'] } },
+      { account: name }, { target: name, kind: { $in: ['profile', 'profile_posts', 'metrics', 'analysis', 'social'] } },
     ] }, { $set: { state: 'completed', result: { status: 'profile_removed' }, updated_at: iso() } });
   }
 
-  private async registeredPlan() {
+  private registeredPlan() {
+    // Concurrent workers can share an in-flight read; the next call after it
+    // completes must read fresh publication and pause state again.
+    return this.planning ??= this.buildRegisteredPlan().finally(() => { this.planning = undefined; });
+  }
+
+  private async buildRegisteredPlan() {
     const registered = await this.database.collection('registered_profiles').find({ enabled: true },
       { projection: { username: 1 } }).toArray();
     const blocked = new Set<string>();
     const allowed = new Map<string, JobKind>();
     const ownerByTarget = new Map<string, string>();
-    const activeAccounts = new Set<string>();
     const paused = new Set<string>();
     for (const row of registered) {
       const username = String(row.username);
       const posts = await this.database.collection('posts').find({ sourceKeys: `profile:${username}` },
-        { projection: { shortcode: 1, type: 1, media: 1, preview: 1, lastSeen: 1, coverage: 1, collectionFinalizedAt: 1, publishedSnapshot: 1, isDeleted: 1,
+        { projection: { shortcode: 1, type: 1, 'media.imageUrl': 1, 'media.fetchedAt': 1, 'media.metrics': 1,
+          'preview.metrics': 1, lastSeen: 1, 'coverage.comments.status': 1, 'coverage.comments.collected': 1,
+          'coverage.replies.status': 1, collectionFinalizedAt: 1, 'publishedSnapshot.publishedAt': 1, isDeleted: 1,
           refreshRequestedAt: 1, collectionFailedAt: 1, collectionRetryAt: 1 } }).toArray();
       for (const post of posts) {
         (post as typeof post & { collectedCommentCount: number }).collectedCommentCount =
@@ -273,25 +321,38 @@ export class MongoQueueService implements OnApplicationBootstrap, OnModuleDestro
       }
       for (const post of posts) blocked.add(String(post.shortcode));
       const snapshot = await this.database.collection<{ _id: string; discoveryComplete?: boolean; links?: Profile['links']; discoveryBatch?: Profile['discoveryBatch'] }>('profiles').findOne({ _id: username },
-        { projection: { discoveryComplete: 1, links: 1, discoveryBatch: 1 } });
-      if (!snapshot?.links?.length) continue;
-      const progress = await this.database.collection<{ _id: string; pausedUntil?: string; targetCompleted?: number }>('profile_collection_progress').findOne({ _id: username });
+        { projection: { 'links.shortcode': 1, 'links.type': 1, 'links.url': 1,
+          'discoveryBatch.pendingShortcodes': 1 } });
+      // The persisted publications are the collection source, even if discovery's
+      // profile snapshot was interrupted before saving its full link list.
+      const links = [...(snapshot?.links ?? [])];
+      const linked = new Set(links.map(link => link.shortcode));
+      for (const post of posts) if (!linked.has(String(post.shortcode)) && !post.isDeleted) {
+        const type = post.type === 'reel' ? 'reel' as const : 'post' as const;
+        links.push({ shortcode: String(post.shortcode), type,
+          url: `https://www.instagram.com/${type === 'reel' ? 'reel' : 'p'}/${post.shortcode}/` });
+      }
+      if (!links.length) continue;
+      const progress = await this.database.collection<{ _id: string; pausedUntil?: string; targetCompleted?: number }>('profile_collection_progress').findOne({ _id: username },
+        { projection: { pausedUntil: 1, targetCompleted: 1 } });
       if (progress?.pausedUntil && progress.pausedUntil > iso()) { paused.add(username); continue; }
       const completed = posts.filter(post => post.collectionFinalizedAt).length;
-      const batch = new Set(snapshot.discoveryBatch?.pendingShortcodes ?? []);
-      const ordered = [...snapshot.links.filter(link => batch.has(link.shortcode)),
-        ...snapshot.links.filter(link => !batch.has(link.shortcode))];
-      const next = nextProfilePublication(ordered, posts as any,
-        !progress?.targetCompleted || completed < progress.targetCompleted);
-      if (next) {
-        activeAccounts.add(username);
+      const batch = new Set(snapshot?.discoveryBatch?.pendingShortcodes ?? []);
+      const ordered = [...links.filter(link => batch.has(link.shortcode)),
+        ...links.filter(link => !batch.has(link.shortcode))];
+      let remaining = ordered;
+      for (let slot = 0; slot < PUBLICATION_BATCH_SIZE; slot++) {
+        const next = nextProfilePublication(remaining, posts as any,
+          !progress?.targetCompleted || completed < progress.targetCompleted);
+        if (!next) break;
+        remaining = remaining.filter(link => link.shortcode !== next.target);
         if (!allowed.has(next.target)) {
           allowed.set(next.target, next.kind);
           ownerByTarget.set(next.target, username);
         }
       }
     }
-    return { blocked, allowed, ownerByTarget, activeAccounts, paused };
+    return { blocked, allowed, ownerByTarget, paused };
   }
 
   private async removePrematureRegisteredJobs(): Promise<void> {
@@ -304,7 +365,7 @@ export class MongoQueueService implements OnApplicationBootstrap, OnModuleDestro
     const byId = new Map(jobs.map(job => [job._id, job]));
     for (const queued of waiting) {
       const job = byId.get(String(queued.data.id));
-      if (job && plan.blocked.has(job.target) && plan.allowed.get(job.target) !== job.kind)
+      if (job && ['post', 'reel', 'comments'].includes(job.kind) && plan.blocked.has(job.target) && plan.allowed.get(job.target) !== job.kind)
         await queued.remove().catch(() => undefined);
     }
   }
@@ -340,12 +401,17 @@ export class MongoQueueService implements OnApplicationBootstrap, OnModuleDestro
       await this.enqueue(kind, target, String(limit), undefined, account);
     }
     const at = iso();
-    // A task delayed by one login can use another available login. Its original login's
-    // cooldown remains enforced by Redis; this only releases the task for reassignment.
-    if (await this.pauseMs() === 0)
-      await this.jobs.updateMany({ state: 'queued', last_error: { $in: ['instagram_rate_limited', 'instagram_logins_unavailable'] },
+    // Resume tasks waiting for an available login, but preserve explicit rate-limit deadlines.
+    const poolStatus = await this.instagram.readSessionStatus();
+    if ('logins' in poolStatus && poolStatus.logins.some(status => loginAvailable(status, 'collection')))
+      await this.jobs.updateMany({ state: 'queued', last_error: { $in: ['instagram_logins_unavailable'] },
         available_at: { $gt: at } }, { $set: { available_at: at, updated_at: at, last_error: null } });
-    await this.jobs.updateMany({ state: 'running', lease_until: { $lt: at },
+    // Recover metric readings after a worker restart; transient failures must never
+    // exhaust the retry budget and silently stop the hourly collection.
+    const recoveredMetrics = await recoverMetricJobs(this.database, this.maxAttempts, at);
+    if (recoveredMetrics) this.log.info({ event: 'profile_metric_jobs_recovered', recovered: recoveredMetrics },
+      'profile_metric_jobs_recovered');
+    await this.jobs.updateMany({ kind: { $ne: 'metrics' }, state: 'running', lease_until: { $lt: at },
       $expr: { $gte: ['$attempts', '$max_attempts'] } },
       { $set: { state: 'failed', last_error: 'worker_interrupted', owner: null, lease_until: null, updated_at: at } });
     const ready: Filter<Job> = { attempts: { $lt: this.maxAttempts },
@@ -365,11 +431,13 @@ export class MongoQueueService implements OnApplicationBootstrap, OnModuleDestro
       this.jobs.find({ ...ready, kind: 'metrics', account: { $exists: false } })
         .sort({ priority: 1, created_at: 1 }).limit(50).toArray(),
       ...accounts.flatMap(({ username }) => [
-        this.jobs.find({ ...ready, account: String(username), kind: { $in: ['profile', 'metrics', 'analysis', 'social'] } })
+        this.jobs.find({ ...ready, account: String(username), kind: 'metrics' })
+          .sort({ created_at: 1 }).limit(5).toArray(),
+        this.jobs.find({ ...ready, account: String(username), kind: { $in: ['profile', 'profile_posts', 'analysis', 'social'] } })
           .sort({ priority: 1, created_at: 1 }).limit(5).toArray(),
         ...(allowedTargets.length ? [this.jobs.find({ ...ready, account: String(username),
           target: { $in: allowedTargets }, kind: { $in: ['post', 'reel', 'comments'] } })
-          .sort({ priority: 1, created_at: 1 }).limit(5).toArray()] : []),
+          .sort({ priority: 1, created_at: 1 }).limit(PUBLICATION_BATCH_SIZE).toArray()] : []),
       ]),
     ]);
     const due = [...new Map([...selectedDue, ...accountDue.flat(), ...analysisDue, ...metricsDue, ...collectionDue]
@@ -382,7 +450,8 @@ export class MongoQueueService implements OnApplicationBootstrap, OnModuleDestro
     await Promise.all([...groups].map(async ([dispatchAccount, rows]) => {
       try { for (const row of rows) {
       if (['post', 'reel', 'comments'].includes(row.kind) && plan.blocked.has(row.target) && plan.allowed.get(row.target) !== row.kind) continue;
-      const lane = row.kind === 'analysis' ? 'analysis' : row.kind === 'metrics' ? 'metrics' : 'collection';
+      const lane = row.kind === 'analysis' ? 'analysis' : row.kind === 'metrics' ? 'metrics'
+        : ['profile', 'profile_posts'].includes(row.kind) ? 'discovery' : 'collection';
       const account = ['post', 'reel', 'comments'].includes(row.kind)
         ? plan.ownerByTarget.get(row.target) ?? row.account ?? await this.accountFor(row.kind, row.target)
         : row.account ?? await this.accountFor(row.kind, row.target);
@@ -426,7 +495,30 @@ export class MongoQueueService implements OnApplicationBootstrap, OnModuleDestro
           error: error instanceof Error ? error.message : String(error) }, 'account_dispatch_deferred');
       }
     }));
-    if (await this.pauseMs() === 0) await this.enqueueDiscovered(plan.blocked);
+    if (await this.pauseMs() === 0) {
+      await this.enqueueDiscovered(plan.blocked);
+      await this.enqueueExpiredMedia();
+    }
+  }
+
+  private async enqueueExpiredMedia() {
+      if (Date.now() < this.mediaScanAfter) return;
+      this.mediaScanAfter = Date.now() + 60_000;
+      const candidates = this.database.collection('posts').find({ 'media.imageUrl': { $type: 'string' },
+        geographicStatus: { $ne: 'excluded' } }, { projection: { 'media.imageUrl': 1,
+          'publishedSnapshot.media.imageUrl': 1, imageUrlRefreshAt: 1 } }).batchSize(50);
+      let renewed = 0;
+      for await (const post of candidates) {
+        if (renewed >= 2) break;
+        const source = post.publishedSnapshot?.media?.imageUrl ?? post.media?.imageUrl;
+        let expires = NaN;
+        try { const value = new URL(source).searchParams.get('oe'); if (value) expires = parseInt(value, 16) * 1000; } catch {}
+        if (!Number.isFinite(expires) || expires > Date.now() + 3600000 ||
+            post.imageUrlRefreshAt && Date.parse(post.imageUrlRefreshAt) > Date.now() - 3600000) continue;
+        await this.enqueue('media', String(post._id));
+        await this.database.collection('posts').updateOne({ _id: post._id }, { $set: { imageUrlRefreshAt: iso() } });
+        renewed++;
+      }
   }
 
   private async enqueueDiscovered(blocked: Set<string>): Promise<void> {
@@ -455,10 +547,12 @@ export class MongoQueueService implements OnApplicationBootstrap, OnModuleDestro
     }
   }
 
-  async processJob(id: string, lane: 'collection' | 'analysis' | 'metrics' = 'collection',
+  async processJob(id: string, lane: 'collection' | 'discovery' | 'analysis' | 'metrics' = 'collection',
     laneAccount?: string): Promise<void> {
     const pending = await this.jobs.findOne({ _id: id }, { projection: { kind: 1, target: 1, account: 1 } });
     if (laneAccount && pending?.account !== laneAccount) return;
+    // Ignore profile messages left in the old collection lane after migration.
+    if (laneAccount && pending && ['profile', 'profile_posts'].includes(pending.kind) && lane !== 'discovery') return;
     const account = pending?.account ?? (pending ? await this.accountFor(pending.kind, pending.target) : undefined);
     const pause = lane === 'analysis' ? 0 : await this.pauseMs(account);
     if (pause > 0) {
@@ -479,11 +573,21 @@ export class MongoQueueService implements OnApplicationBootstrap, OnModuleDestro
       $inc: { attempts: 1 } }, { returnDocument: 'after' });
     const job = claimed;
     if (!job) return;
+    const resource = ['post', 'reel', 'comments', 'media', 'likes'].includes(job.kind)
+      ? `publication:${job.target}` : ['profile', 'metrics', 'profile_posts'].includes(job.kind)
+        ? `profile:${job.target}:${job.kind === 'profile_posts' ? 'discovery' : 'metadata'}` : undefined;
+    if (resource && !await reserveWork(this.database, resource, this.owner, job.id)) {
+      await this.jobs.updateOne({ _id: job.id, owner: this.owner, state: 'running' }, {
+        $set: { state: 'queued', owner: null, lease_until: null, available_at: later(1) }, $inc: { attempts: -1 },
+      });
+      return;
+    }
     const started = Date.now();
     const log = this.log.child({ jobId: job.id, kind: job.kind, target: job.target,
-      account: account ?? 'default', requestId: job.request_id, attempt: job.attempts });
+      account: account ?? 'default', workerLane: lane, requestId: job.request_id, attempt: job.attempts });
     log.info({ event: 'job_started' }, 'job_started');
     const heartbeat = setInterval(() => {
+      if (resource) void renewWork(this.database, resource, this.owner, job.id).catch(() => undefined);
       void this.jobs.updateOne({ _id: job.id, owner: this.owner, state: 'running' },
         { $set: { lease_until: later(90) } }).catch(() => undefined);
     }, 15_000);
@@ -491,25 +595,68 @@ export class MongoQueueService implements OnApplicationBootstrap, OnModuleDestro
     try {
       let result: unknown;
       const collect = <Result>(operation: () => Promise<Result>) =>
-        this.instagram.runForAccount(account, operation, lane === 'metrics' ? 'metrics' : 'collection');
+        this.instagram.runForAccount(account, operation, lane === 'metrics' ? 'metrics' : 'collection',
+          job.kind === 'profile_posts' ? 'discovery' : ['profile', 'metrics'].includes(job.kind) ? 'metadata' : 'comments');
       switch (job.kind) {
         case 'profile': {
+          const registration = await this.database.collection('registered_profiles')
+            .findOne({ _id: `instagram:${job.target}`, enabled: true } as any);
+          const metadata = registration && await this.database.collection('profiles')
+            .findOne({ _id: job.target } as any, { projection: { profileMappedAt: 1 } });
+          if (registration && !metadata?.profileMappedAt) {
+            result = { status: 'delegated_to_initial_profile', queued: false };
+            break;
+          }
+          if (registration && metadata?.profileMappedAt) {
+            result = { status: 'metadata_already_mapped' };
+            await this.events.emit({ type: 'profile.mapped', username: job.target, limit: job.item_limit });
+            break;
+          }
           result = await collect(() => this.instagram.profile(job.target, String(job.item_limit)));
+          if (await this.database.collection<Document & { _id: string }>('registered_profiles')
+              .findOne({ _id: `instagram:${job.target}`, enabled: true }))
+            await this.enqueueInitialAnalysis(job.target);
+          if (registration) await this.events.emit({ type: 'profile.mapped', username: job.target,
+            limit: job.item_limit });
+          else await this.enqueue('profile_posts', job.target, String(job.item_limit));
+          log.info({ event: 'profile_phase_completed', phase: 'metadata', nextPhase: 'publications' },
+            'profile_phase_completed');
+          break;
+        }
+        case 'profile_posts': {
+          const metadata = await this.database.collection<{ _id: string; profileMappedAt?: string }>('profiles')
+            .findOne({ _id: job.target }, { projection: { profileMappedAt: 1 } });
+          if (!metadata?.profileMappedAt) {
+            const registered = await this.database.collection('registered_profiles')
+              .findOne({ _id: `instagram:${job.target}`, enabled: true } as any);
+            if (!registered) await this.enqueue('profile', job.target, String(job.item_limit));
+            await this.jobs.updateOne({ _id: job.id, owner: this.owner, state: 'running' }, {
+              $set: { state: 'queued', owner: null, lease_until: null,
+                available_at: later(5), updated_at: iso() }, $inc: { attempts: -1 },
+            });
+            log.info({ event: 'profile_phase_waiting', phase: 'publications', prerequisite: 'metadata' },
+              'profile_phase_waiting');
+            return;
+          }
+          result = await collect(() => this.instagram.profilePosts(job.target, String(job.item_limit)));
           const registered = await this.database.collection<Document & { _id: string }>('registered_profiles')
             .findOne({ _id: `instagram:${job.target}`, enabled: true });
           if (registered) await this.enqueueInitialAnalysis(job.target);
-          if (registered && !(result as Profile).discoveryComplete) {
+          if (!(result as Profile).discoveryComplete) {
             await this.prioritizeRegisteredPosts(job.target);
             await this.jobs.updateOne({ _id: job.id, owner: this.owner, state: 'running' }, {
               $set: { state: 'queued', result, owner: null, lease_until: null,
-                available_at: later(60), updated_at: iso() }, $inc: { attempts: -1 },
+                available_at: later(5), updated_at: iso() }, $inc: { attempts: -1 },
             });
             log.info({ event: 'profile_discovery_continues', discovered: (result as Profile).discoveredCount,
               expected: (result as Profile).counts?.posts, durationMs: Date.now() - started,
-              retryInSeconds: 60 }, 'profile_discovery_continues');
+              retryInSeconds: 5 }, 'profile_discovery_continues');
+            await this.events.emit({ type: 'discovery.continued', username: job.target });
             return;
           }
           await this.prioritizeRegisteredPosts(job.target);
+          log.info({ event: 'profile_phase_completed', phase: 'publications', nextPhase: 'comments' },
+            'profile_phase_completed');
           break;
         }
         case 'metrics': {
@@ -542,6 +689,7 @@ export class MongoQueueService implements OnApplicationBootstrap, OnModuleDestro
         case 'feed': result = await collect(() => this.instagram.feed(String(job.item_limit))); break;
         case 'post': result = await collect(() => this.instagram.analyze(job.target, 'post', String(job.item_limit))); break;
         case 'reel': result = await collect(() => this.instagram.analyze(job.target, 'reel', String(job.item_limit))); break;
+        case 'media': result = await collect(() => this.instagram.refreshImages(job.target)); break;
         case 'comments': result = await collect(() => this.instagram.comments(job.target, String(job.item_limit))); break;
         case 'likes': result = await collect(() => this.instagram.likes(job.target, String(job.item_limit))); break;
         case 'term': result = await collect(() => this.instagram.searchTerm(job.target, String(job.item_limit))); break;
@@ -572,8 +720,12 @@ export class MongoQueueService implements OnApplicationBootstrap, OnModuleDestro
               fingerprint: retry.fingerprint, stalledAttempts: retry.stalledAttempts } } });
           log.info({ event: 'publication_mapping_retry', stalledAttempts: retry.stalledAttempts,
             retryInSeconds: retry.delaySeconds }, 'publication_mapping_retry');
-          await this.enqueue('comments', job.target, String(job.item_limit));
+          if (account) await this.events.emit({ type: 'comments.requested', username: account,
+            shortcode: job.target, limit: job.item_limit });
+          else await this.enqueue('comments', job.target, String(job.item_limit));
         }
+        if (complete && account) await this.events.emit({ type: 'comments.completed', username: account,
+          shortcode: job.target });
       }
       const outcome = result as { partial?: boolean; status?: string; comments?: { partial?: boolean };
         likes?: { partial?: boolean }; followers?: { status?: string }; following?: { status?: string } };
@@ -583,20 +735,36 @@ export class MongoQueueService implements OnApplicationBootstrap, OnModuleDestro
       log.info({ event: 'job_completed', durationMs: Date.now() - started, partial }, 'job_completed');
     } catch (error) {
       const body = error instanceof HttpException ? error.getResponse() : null;
+      if (body && typeof body === 'object' && 'reason' in body && body.reason === 'profile_removed') {
+        await this.jobs.updateOne({ _id: job.id, owner: this.owner, state: 'running' }, {
+          $set: { state: 'completed', result: { status: 'profile_removed' }, owner: null,
+            lease_until: null, updated_at: iso() },
+        });
+        log.info({ event: 'job_cancelled', reason: 'profile_removed' }, 'job_cancelled');
+        return;
+      }
       const authentication = body && typeof body === 'object' && 'code' in body &&
         ['instagram_challenge_required', 'instagram_authentication_failed'].includes(String(body.code));
       const permanent = error instanceof HttpException && [400, 404].includes(error.getStatus());
-      const reason = authentication && 'reason' in body ? String(body.reason) : permanent ? 'instagram_content_unavailable' : 'collection_failed';
-      const failed = !authentication && (permanent || job.attempts >= job.max_attempts);
+      const code = body && typeof body === 'object' && 'reason' in body ? String(body.reason)
+        : body && typeof body === 'object' && 'code' in body ? String(body.code) : '';
+      const scheduling = ['instagram_metrics_pending', 'instagram_operation_paused', 'instagram_request_budget_exhausted',
+        'instagram_logins_unavailable', 'instagram_rate_limited', 'instagram_request_coordination_unavailable'].includes(code);
+      const reason = authentication && 'reason' in body ? String(body.reason)
+        : scheduling ? code : permanent ? 'instagram_content_unavailable' : 'collection_failed';
+      const keepMetrics = job.kind === 'metrics' && !permanent;
+      const failed = !authentication && !scheduling && (permanent || !keepMetrics && job.attempts >= job.max_attempts);
       const responseRetryAt = body && typeof body === 'object' && 'nextRetryAt' in body &&
         typeof body.nextRetryAt === 'string' ? Date.parse(body.nextRetryAt) : NaN;
       const responsePause = Number.isFinite(responseRetryAt) ? Math.max(0, responseRetryAt - Date.now()) : 0;
-      const seconds = Math.max(Math.min(60 * 2 ** Math.max(0, job.attempts - 1), 3600),
+      const failures = Math.min(6, job.retry_failures ?? 0);
+      const seconds = Math.max(scheduling ? 5 : Math.min(60 * 2 ** (keepMetrics ? failures : Math.max(0, job.attempts - 1)), 3600),
         Math.ceil(Math.max(responsePause, await this.pauseMs(account)) / 1000));
       await this.jobs.updateOne({ _id: job.id, owner: this.owner, state: 'running' }, {
         $set: { state: failed ? 'failed' : 'queued', last_error: reason, owner: null, lease_until: null,
           available_at: later(seconds), updated_at: iso() },
-        ...(authentication ? { $inc: { attempts: -1 } } : {}),
+        ...(authentication || scheduling || keepMetrics ? { $inc: { attempts: -1,
+          ...(keepMetrics && !scheduling ? { retry_failures: 1 } : {}) } } : {}),
       });
       if (failed && ['post', 'reel', 'comments'].includes(job.kind))
         await this.database.collection<{ _id: string }>('posts').updateOne({ _id: job.target },
@@ -606,7 +774,13 @@ export class MongoQueueService implements OnApplicationBootstrap, OnModuleDestro
       if (authentication && worker && lane !== 'analysis') await worker.rateLimit(seconds * 1000);
       log[failed ? 'error' : 'warn']({ event: failed ? 'job_failed' : 'job_retry_scheduled',
         reason, durationMs: Date.now() - started, retryInSeconds: failed ? null : seconds }, 'job_finished_with_error');
-    } finally { clearInterval(heartbeat); if (!this.stopping) this.tick(); }
+      if (keepMetrics) log.warn({ event: 'profile_metric_delayed', reason,
+        nextRetryAt: later(seconds), retriesPersisted: true }, 'profile_metric_delayed');
+    } finally {
+      clearInterval(heartbeat);
+      if (resource) await releaseWork(this.database, resource, this.owner, job.id).catch(() => undefined);
+      if (!this.stopping) this.tick();
+    }
   }
 
   private async finalizeRegisteredPost(shortcode: string): Promise<boolean> {

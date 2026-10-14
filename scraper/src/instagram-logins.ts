@@ -39,11 +39,15 @@ export function loginAvailable(status: LoginAvailability, priority: 'collection'
 
 export class LoginRotation {
   private next = 0;
+  get active() { return this.next; }
   choose(statuses: LoginAvailability[], priority: 'collection' | 'metrics', now = Date.now()) {
+    // A second task waits behind the active session's serialized login.
+    if (statuses[this.next]?.state === 'authenticating' &&
+        (!statuses[this.next].nextRetryAt || Date.parse(statuses[this.next].nextRetryAt!) <= now)) return this.next;
     for (let offset = 0; offset < statuses.length; offset++) {
       const index = (this.next + offset) % statuses.length;
       if (!loginAvailable(statuses[index], priority, now)) continue;
-      this.next = (index + 1) % statuses.length;
+      this.next = index;
       return index;
     }
     const deadlines = statuses.map(status => Date.parse(status.nextRetryAt || '')).filter(at => at > now);
