@@ -9,6 +9,7 @@
     "dev:local:scraper": "node scripts/dev-local.cjs scraper",
     "dev:web": "npm --prefix web run dev:local",
     "dev:local:iam": "node scripts/dev-local.cjs iam",
+    "dev:mail": "node scripts/dev-mail.cjs",
     "test": "npm --prefix iam test && npm --prefix api test && npm --prefix scraper test",
     "docker:up": "sh scripts/docker-up.sh"
   }

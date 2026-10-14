@@ -148,3 +148,26 @@ A CA privada vale dez anos e o certificado do SMTP, 825 dias. Antes do venciment
 renove o certificado usando a mesma CA e os SANs definidos em `server.ext`, copie
 `server.crt`/`server.key` para `/etc/postfix/lince-server.*` e reinicie Postfix.
 Não é necessário alterar o certificado CA montado no IAM nessa renovação.
+
+### Testar e-mails no ambiente local
+
+O desenvolvimento pode usar o mesmo SMTP por um túnel SSH, sem expor portas na VPS.
+Copie apenas a CA pública para `iam/data/mail-ca.crt` (arquivo ignorado pelo Git).
+Configure no `.env` local:
+
+```dotenv
+SMTP_HOST=127.0.0.1
+SMTP_PORT=12525
+SMTP_SECURE=false
+SMTP_TLS_CA_FILE=iam/data/mail-ca.crt
+SMTP_TLS_SERVERNAME=mail.stellavia.com.br
+SMTP_FROM=Lince <noreply@stellavia.com.br>
+SMTP_SSH_HOST=root@SUA_VPS
+SMTP_SSH_KEY=/caminho/da/chave/ssh
+WEB_PUBLIC_URL=http://localhost:3002
+```
+
+Mantenha `npm run dev:mail` aberto e execute `npm run dev:local:iam` em outro
+terminal. O túnel encaminha `127.0.0.1:12525` ao SMTP loopback da VPS. O certificado
+continua sendo validado pelo nome e pela CA; nenhuma chave privada de e-mail é
+copiada. Sem `SMTP_HOST`, o desenvolvimento continua gerando prévias `.eml`.

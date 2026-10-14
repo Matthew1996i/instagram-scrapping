@@ -24,6 +24,7 @@ if (mode !== 'web') {
     env.IAM_MONGODB_DATABASE = 'instagram_iam';
     env.IAM_HOST = '127.0.0.1';
     env.IAM_PORT = '3005';
+    if (env.SMTP_TLS_CA_FILE) env.SMTP_TLS_CA_FILE = resolve(root, env.SMTP_TLS_CA_FILE);
   }
   env.REDIS_HOST = '127.0.0.1';
   env.REDIS_PORT = '6379';
@@ -60,7 +61,7 @@ if (mode !== 'web') {
   env.NEXT_PUBLIC_INSTAGRAM_API_URL = env.INSTAGRAM_API_URL;
   // The UI receives only its API configuration, never database, broker or scraper credentials.
   for (const key of Object.keys(env)) {
-    if (/^(?:MONGO|REGISTRATION_MONGO|API_MONGO|REDIS|KAFKA|EMAIL|SENHA|TOR_|SESSION_|CAPTURE_|JEV_KEY_ENCRYPTION_SECRET|TYPESAFE_API_KEY)/.test(key)) delete env[key];
+    if (/^(?:MONGO|REGISTRATION_MONGO|API_MONGO|REDIS|KAFKA|EMAIL|SMTP_|SENHA|TOR_|SESSION_|CAPTURE_|JEV_KEY_ENCRYPTION_SECRET|TYPESAFE_API_KEY)/.test(key)) delete env[key];
   }
 }
 const child = spawn('npm',
