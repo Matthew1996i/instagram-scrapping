@@ -31,6 +31,7 @@ export abstract class DatabaseQueries {
       play_count: entry.metrics?.playCount ?? null, save_count: entry.metrics?.saveCount ?? null,
     })).reverse();
     return {
+      collectionComplete: post.coverage?.comments?.status === 'complete' && post.coverage?.replies?.status === 'complete',
       shortcode, type: post.type, url: post.url, first_seen: post.firstSeen, last_seen: post.lastSeen,
       is_deleted: post.isDeleted === true, deleted_at: post.deletedAt ?? null,
       geographic_status: post.geographicStatus, country_code: post.countryCode, geographic_reason: post.geographicReason,

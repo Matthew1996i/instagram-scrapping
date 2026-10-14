@@ -18,7 +18,7 @@ export class ReadDatabaseService extends DatabaseQueries implements OnModuleInit
     if (!uri) throw new Error('Set API_MONGODB_URI or MONGODB_URI');
     this.connection = await createConnection(uri, {
       dbName: process.env.MONGODB_DATABASE || 'instagram', maxPoolSize: 5,
-      serverSelectionTimeoutMS: 5000, autoIndex: false, autoCreate: false,
+      serverSelectionTimeoutMS: 15000, connectTimeoutMS: 15000, autoIndex: false, autoCreate: false,
     }).asPromise();
     this.models = createDomainModels(this.connection);
   }

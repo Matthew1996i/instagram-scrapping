@@ -2,8 +2,18 @@ import { mappingCheckpointSchema, mappingDivergenceSchema } from './mapping-sche
 import { Schema, type Connection } from 'mongoose';
 
 export type RegisteredProfileRecord = {
-  _id: string; username: string; source: 'instagram'; enabled: boolean;
+  subscription_managed?: boolean;
+  owner_id?: string;
+  workspace_id?: string;
+  created_by?: string;
+  _id: string; username: string; instagram_username?: string; source: 'instagram'; enabled: boolean;
   next_run_at: string; updated_at: string; created_at?: string;
+  initial_mapping_state?: string; initial_mapping_completed_at?: string; initial_mapping_retry_at?: string;
+};
+export type ProfileSubscriptionRecord = {
+  _id: string; workspace_id: string; owner_id: string; created_by: string;
+  username: string; instagram_username?: string; source: 'instagram'; enabled: boolean;
+  created_at: string; updated_at: string;
 };
 export type JevSettingsRecord = {
   _id: string; encrypted?: { version: number; iv: string; ciphertext: string; tag: string };
@@ -41,8 +51,12 @@ const options = { strict: false, versionKey: false, autoIndex: false } as const;
 export function createDomainModels(connection: Connection) {
   const registrations = connection.model<RegisteredProfileRecord>('RegisteredProfile', new Schema({
     _id: String, username: { type: String, required: true }, source: { type: String, enum: ['instagram'] },
-    enabled: Boolean, next_run_at: String, updated_at: String, created_at: String,
+    owner_id: String, workspace_id: String, created_by: String, instagram_username: String, enabled: Boolean, next_run_at: String, updated_at: String, created_at: String,
   }, options), 'registered_profiles');
+  const subscriptions = connection.model<ProfileSubscriptionRecord>('ProfileSubscription', new Schema({
+    _id: String, workspace_id: String, owner_id: String, created_by: String, username: { type: String, required: true },
+    instagram_username: String, source: { type: String, enum: ['instagram'] }, enabled: Boolean, created_at: String, updated_at: String,
+  }, options), 'profile_subscriptions');
   const settings = connection.model<JevSettingsRecord>('JevSettings', new Schema({
     _id: String, encrypted: Schema.Types.Mixed, updatedAt: String,
   }, options), 'settings');
@@ -66,7 +80,7 @@ export function createDomainModels(connection: Connection) {
     publishedSnapshot: Schema.Types.Mixed, mappingCheckpoint: mappingCheckpointSchema, isDeleted: Boolean, deletedAt: String,
   }, options), 'posts');
   const mappingDivergences = connection.model('MappingDivergence', mappingDivergenceSchema, 'post_mapping_divergences');
-  return { registrations, settings, analyses, profiles, metrics, posts, mappingDivergences };
+  return { registrations, subscriptions, settings, analyses, profiles, metrics, posts, mappingDivergences };
 }
 
 export type DomainModels = ReturnType<typeof createDomainModels>;

@@ -1,3 +1,5 @@
+import { accessFilter, canReadLegacyProfile, legacyProfileAccessFilter, profileRegistrationView, visibleProfileUsernames, type WorkspaceAccess } from './workspace-access';
+import { readOnlyMode } from './read-only-mode';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import type { Document } from 'mongodb';
 import type { Collection } from 'mongodb';
@@ -7,6 +9,12 @@ type DatabaseReader = { models: DomainModels; collection<T extends Document = Do
 import { validateUsername } from './config';
 import { visibleMetricFilter } from './profile-metrics';
 import { publicationVisible } from './publication-readiness';
+import { profileAudience, type AudienceRange } from './profile-audience';
+import { profileDashboard } from './profile-dashboard';
+import { profileSummaryProjection } from './profile-summary';
+import { profilePostPage, type PostPageOptions, postPageOptions } from './profile-post-page';
+import { ReadResponseCache } from './read-response-cache';
+import type { RegistrationDatabaseService } from './registration-database.service';
 
 type Monitor = Document & { _id: string; id: string; kind: 'profile' | 'term' | 'feed'; enabled: boolean;
   username?: string; term?: string; normalized_term?: string; search_type?: string;
@@ -24,14 +32,31 @@ type CommentRow = Document & { _id: string; shortcode: string; sourceKeys: strin
 
 @Injectable()
 export class MonitoringReadService {
-  constructor(protected readonly database: DatabaseReader) {}
+  private readonly responseCache: ReadResponseCache;
+  constructor(protected readonly database: DatabaseReader, cacheStore?: RegistrationDatabaseService) {
+    this.responseCache = new ReadResponseCache(60000, 100, Date.now,
+      cacheStore ? () => cacheStore.database.collection('dashboard_read_cache') : undefined);
+  }
   protected get monitors() { return this.database.collection<Monitor>('monitors'); }
   protected get registrations() { return this.database.models.registrations; }
+  protected get subscriptions() { return this.database.models.subscriptions; }
   protected get posts() { return this.database.collection<Post>('posts'); }
-  async accounts() { return this.monitors.find({ kind: 'profile' }).sort({ username: 1 }).toArray(); }
-  async registeredProfiles() {
-    const registrations = await this.registrations.find().sort({ username: 1 }).lean();
-    const [snapshots, latestMetrics, accounts, postMetrics] = registrations.length ? await Promise.all([this.database.models.profiles.find({
+  async accounts(access?: WorkspaceAccess) {
+    const usernames = access ? await visibleProfileUsernames(this.database, access) : null;
+    return this.monitors.find({ kind: 'profile', ...(usernames ? { username: { $in: usernames } } : {}) }).sort({ username: 1 }).toArray();
+  }
+  async registeredProfiles(access?: WorkspaceAccess) {
+    // Writable installations need immediate registration visibility after mutations.
+    return process.env.API_READ_ONLY === 'true'
+      ? this.responseCache.read(`profiles:${access ? JSON.stringify(access) : 'internal'}`, () => this.loadRegisteredProfiles(access)) : this.loadRegisteredProfiles(access);
+  }
+  private async loadRegisteredProfiles(access?: WorkspaceAccess) {
+    const local = access ? await this.subscriptions.find(accessFilter(access)).sort({ username: 1 }).lean() : null;
+    const canonical = await this.registrations.find(local ? { $or: [{ username: { $in: local.map(profile => profile.username) } },
+      ...(readOnlyMode() && access ? [legacyProfileAccessFilter(access)] : [])] } : {}).sort({ username: 1 }).lean();
+    const byLocalUsername = new Map(local?.map(profile => [profile.username, profile]));
+    const registrations = canonical.map(profile => profileRegistrationView(profile, byLocalUsername.get(profile.username)));
+    const [snapshots, latestMetrics, accounts, postMetrics, analyses] = registrations.length ? await Promise.all([this.database.models.profiles.find({
       _id: { $in: registrations.map(profile => profile.username) },
     }, { username: 1, fullName: 1, imageUrl: 1, category: 1, isVerified: 1, isPrivate: 1,
       counts: 1, fetchedAt: 1 }).lean(),
@@ -42,15 +67,18 @@ export class MonitoringReadService {
     Promise.all(registrations.map(profile => this.database.models.metrics.findOne({
       ...visibleMetricFilter(profile.username), posts: { $gte: 0 },
     }).sort({ capturedAt: -1 }).lean())),
-    ]) : [[], [], [], []];
+    this.database.models.analyses.find({ _id: { $in: registrations.map(profile => `instagram:${profile.username}`) } },
+      { status: 1, 'answers.niche': 1, 'answers.subniche': 1 }).lean(),
+    ]) : [[], [], [], [], []];
     const byUsername = new Map(snapshots.map(snapshot => [snapshot.username, snapshot]));
     const accountsByUsername = new Map(accounts.map(account => [account.username, account]));
+    const analysisById = new Map(analyses.map(analysis => [analysis._id, analysis]));
     return registrations.map((profile, index) => {
       const snapshot = byUsername.get(profile.username);
       const metric = latestMetrics[index];
       const account = accountsByUsername.get(profile.username);
       const current = metric && (!snapshot?.fetchedAt || metric.capturedAt >= snapshot.fetchedAt) ? metric : null;
-      return { ...profile, snapshot: snapshot ? { ...snapshot,
+      return { ...profile, analysis: analysisById.get(`instagram:${profile.username}`) ?? null, snapshot: snapshot ? { ...snapshot,
         fullName: snapshot.fullName ?? account?.fullName ?? null,
         imageUrl: snapshot.imageUrl ?? account?.profilePictureUrl ?? null,
         isPrivate: snapshot.isPrivate ?? account?.isPrivate ?? null,
@@ -65,17 +93,25 @@ export class MonitoringReadService {
         counts: { followers: metric.followers, following: metric.following, posts: metric.posts } } : null };
     });
   }
-  async registeredProfile(username: string) {
+  async registeredProfile(username: string, summary = false, options = postPageOptions(), includePosts = true, access?: WorkspaceAccess) {
     const name = validateUsername(username);
+    return process.env.API_READ_ONLY === 'true' && summary && !includePosts
+      ? this.responseCache.read(`metadata:${name}:${access ? JSON.stringify(access) : 'internal'}`, () => this.loadRegisteredProfile(name, summary, options, includePosts, access))
+      : this.loadRegisteredProfile(name, summary, options, includePosts, access);
+  }
+  private async loadRegisteredProfile(name: string, summary: boolean, options: PostPageOptions, includePosts: boolean, access?: WorkspaceAccess) {
     const profile = await this.registrations.findOne({ _id: `instagram:${name}` }).lean();
     if (!profile) throw new NotFoundException('Registered profile not found');
+    const local = access ? await this.subscriptions.findOne({ $and: [{ username: name }, accessFilter(access)] }).lean() : undefined;
+    if (access && !local && !canReadLegacyProfile(profile, access)) throw new NotFoundException('Registered profile not found');
     const [snapshot, history, posts, postCount, analysis] = await Promise.all([
-      this.database.models.profiles.findOne({ _id: name }).lean(),
+      this.database.models.profiles.findOne({ _id: name }, summary ? profileSummaryProjection : undefined).lean(),
       this.database.models.metrics.find(visibleMetricFilter(name)).sort({ capturedAt: -1 }).limit(10000).lean(),
-      this.database.models.posts.find({ sourceKeys: `profile:${name}` }).sort({ firstSeen: -1 }).limit(2000).lean(),
-      this.database.models.posts.countDocuments({ sourceKeys: `profile:${name}` }),
-      this.database.models.analyses.findOne({ _id: `instagram:${name}` }).lean(),
+      summary ? Promise.resolve([]) : this.database.models.posts.find({ sourceKeys: `profile:${name}` }).sort({ firstSeen: -1 }).limit(2000).lean(),
+      includePosts ? this.database.models.posts.countDocuments({ sourceKeys: `profile:${name}` }) : Promise.resolve(0),
+      this.database.models.analyses.findOne({ _id: `instagram:${name}` }, summary ? { status: 1, model: 1, answers: 1, analyzedAt: 1 } : undefined).lean(),
     ]);
+    const page = summary && includePosts ? await profilePostPage(this.database, name, options) : null;
     const commentCounts = posts.length ? await this.database.collection('comments').aggregate<{
       _id: string; count: number }>([
       { $match: { shortcode: { $in: posts.map(post => post.shortcode) }, isPlaceholder: false } },
@@ -85,16 +121,35 @@ export class MonitoringReadService {
     const displaySnapshot = snapshot ? { ...snapshot, counts: { ...snapshot.counts,
       posts: snapshot.counts?.posts ?? history.find(metric => typeof metric.posts === 'number')?.posts ?? null,
     } } : null;
-    return { registration: profile, snapshot: displaySnapshot, history, postCount, posts: posts.map(post => ({
+    return { registration: profileRegistrationView(profile, local ?? undefined), snapshot: displaySnapshot, history, postCount, posts: posts.map(post => ({
       shortcode: post.shortcode, type: post.type, url: post.url, firstSeen: post.firstSeen,
       lastSeen: post.lastSeen, media: post.publishedSnapshot?.media ?? post.media ?? null,
       coverage: post.publishedSnapshot?.coverage ?? post.coverage ?? null,
       isDeleted: post.isDeleted === true, deletedAt: post.deletedAt ?? null,
       preview: post.preview ?? null,
       collectedCommentCount: collectedComments.get(post.shortcode) ?? 0,
-      readyForDisplay: publicationVisible(post), mappingCheckpoint: post.mappingCheckpoint ?? null,
+      readyForDisplay: publicationVisible(post),
+      collectionComplete: post.coverage?.comments?.status === 'complete' && post.coverage?.replies?.status === 'complete', mappingCheckpoint: post.mappingCheckpoint ?? null,
       metricsHistory: post.metricsHistory ?? [],
-    })), analysis };
+    })), analysis, ...(page ?? {}) };
+  }
+  async registeredProfileAudience(username: string, range: AudienceRange) {
+    const name = validateUsername(username);
+    if (!await this.registrations.exists({ _id: `instagram:${name}` }))
+      throw new NotFoundException('Registered profile not found');
+    return profileAudience(this.database, name, range);
+  }
+  async registeredProfileDashboard(username: string) {
+    const name = validateUsername(username);
+    if (!await this.registrations.exists({ _id: `instagram:${name}` }))
+      throw new NotFoundException('Registered profile not found');
+    return profileDashboard(this.database, name);
+  }
+  async registeredProfilePosts(username: string, options: PostPageOptions) {
+    const name = validateUsername(username);
+    if (!await this.registrations.exists({ _id: `instagram:${name}` }))
+      throw new NotFoundException('Registered profile not found');
+    return profilePostPage(this.database, name, options);
   }
   async terms() { return this.monitors.find({ kind: 'term' }).sort({ term: 1 }).toArray(); }
   async hashtags() { return (await this.terms()).filter(t => t.search_type === 'hashtag'); }
