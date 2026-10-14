@@ -41,9 +41,16 @@ services:
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_SECURE: ${SMTP_SECURE:-false}
+      SMTP_TLS_CA_FILE: ${SMTP_TLS_CA_FILE:-}
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
-      SMTP_FROM: ${SMTP_FROM:-Radar de marca <no-reply@localhost>}
+      SMTP_FROM: ${SMTP_FROM:-Lince <noreply@stellavia.com.br>}
+    volumes:
+      - /opt/lince-mail/tls/ca.crt:/etc/lince-mail/ca.crt:ro
+    networks:
+      default: {}
+      lince-mail:
+        ipv4_address: 172.31.250.2
     depends_on:
       mongo:
         condition: service_healthy
@@ -253,6 +260,13 @@ services:
       - alloy_data:/var/lib/alloy/data
     networks: [dokploy-network]
 networks:
+  lince-mail:
+    name: lince-mail
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.31.250.0/29
+          gateway: 172.31.250.1
   dokploy-network:
     external: true
 volumes:

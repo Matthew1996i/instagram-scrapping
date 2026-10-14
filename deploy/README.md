@@ -122,3 +122,29 @@ protegida do backup. Os scripts antigos de verificação sem sessão IAM não se
 para esta versão.
 
 Para remover o prompt legado em uma instalação existente, execute `python3 /opt/instagram-api/deploy/remove-browser-auth.py`. O script salva backup do Traefik e Dokploy e preserva o redirecionamento HTTPS.
+
+## E-mail transacional do Lince
+
+A VPS usa Postfix e OpenDKIM apenas para envio por `noreply@stellavia.com.br`.
+Execute `python3 /opt/instagram-api/deploy/configure-outbound-mail.py` antes de
+subir o IAM com `compose.vps.yaml`. O instalador salva backups em
+`/opt/lince-mail/backups` e gera os registros públicos em
+`/opt/lince-mail/dns-records.json`. Publique A, SPF, DKIM e DMARC no domínio,
+e configure o PTR IPv4 na Hostinger como `mail.stellavia.com.br`.
+
+O SMTP escuta em `127.0.0.1:2525` e `172.31.250.1:2525`. A rede Docker interna
+`lince-mail` atribui `172.31.250.2` apenas ao IAM. Outros clientes e remetentes
+são rejeitados. Não publique portas SMTP nem monte as chaves privadas no app.
+O IAM exige STARTTLS e valida o certificado pela CA pública montada em
+`/etc/lince-mail/ca.crt`; `SMTP_TLS_CA_FILE` configura esse certificado.
+
+O envio externo usa IPv4 e TLS. A assinatura DKIM tem chave RSA de 2048 bits;
+a política DMARC inicial é `p=none`. A fila persiste em `/var/spool/postfix`.
+Confira `postqueue -p`, `journalctl -u postfix -u opendkim` e
+`opendkim-testkey -d stellavia.com.br -s lince202610 -vvv` para diagnóstico.
+As chaves ficam fora do Git, em `/opt/lince-mail/tls` e `/etc/opendkim/keys`.
+
+A CA privada vale dez anos e o certificado do SMTP, 825 dias. Antes do vencimento,
+renove o certificado usando a mesma CA e os SANs definidos em `server.ext`, copie
+`server.crt`/`server.key` para `/etc/postfix/lince-server.*` e reinicie Postfix.
+Não é necessário alterar o certificado CA montado no IAM nessa renovação.
