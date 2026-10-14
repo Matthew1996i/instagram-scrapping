@@ -1,0 +1,235 @@
+{
+  "id": null,
+  "uid": "instagram-scraping-control",
+  "title": "Instagram — eventos e controle da coleta",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "refresh": "5s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "tags": [
+    "instagram",
+    "kafka",
+    "scraping",
+    "logs"
+  ],
+  "panels": [
+    {
+      "id": 6,
+      "title": "Métricas: coletas, atrasos e novas tentativas",
+      "type": "logs",
+      "datasource": {
+        "type": "loki",
+        "uid": "instagram-loki"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{service=\"instagram-scraper\"} | json | event=~\"profile_metric_collected|profile_metric_delayed|job_started|job_retry_scheduled|job_completed|job_failed\" | kind=\"metrics\"",
+          "datasource": {
+            "type": "loki",
+            "uid": "instagram-loki"
+          }
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "showLabels": false,
+        "sortOrder": "Descending",
+        "wrapLogMessage": true
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 1,
+      "title": "Eventos publicados pela API e pelo scraper",
+      "type": "logs",
+      "datasource": {
+        "type": "loki",
+        "uid": "instagram-loki"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{service=~\"instagram-api|instagram-scraper\"} | json | event=~\"profile_event_published|scraping_event_published|scraping_event_consumed|profile_event_consumed\"",
+          "datasource": {
+            "type": "loki",
+            "uid": "instagram-loki"
+          }
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "showLabels": false,
+        "sortOrder": "Descending",
+        "wrapLogMessage": true
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 2,
+      "title": "Concorrência, requisições e limites",
+      "type": "logs",
+      "datasource": {
+        "type": "loki",
+        "uid": "instagram-loki"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 16
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{service=\"instagram-scraper\"} | json | event=~\"scraping_concurrency_changed|scraping_http_result|scraping_operation_blocked|scraping_transport_error\"",
+          "datasource": {
+            "type": "loki",
+            "uid": "instagram-loki"
+          }
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "showLabels": false,
+        "sortOrder": "Descending",
+        "wrapLogMessage": true
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 3,
+      "title": "Etapas de perfil e descoberta",
+      "type": "logs",
+      "datasource": {
+        "type": "loki",
+        "uid": "instagram-loki"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 24
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{service=\"instagram-scraper\"} | json | event=~\"initial_profile_.*|profile_discovery_.*|profile_phase_.*\"",
+          "datasource": {
+            "type": "loki",
+            "uid": "instagram-loki"
+          }
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "showLabels": false,
+        "sortOrder": "Descending",
+        "wrapLogMessage": true
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 4,
+      "title": "Comentários, reservas e conclusão",
+      "type": "logs",
+      "datasource": {
+        "type": "loki",
+        "uid": "instagram-loki"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 32
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{service=\"instagram-scraper\"} | json | event=~\"publication_mapping_.*|job_cancelled|publication_graphql_batch_.*\"",
+          "datasource": {
+            "type": "loki",
+            "uid": "instagram-loki"
+          }
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "showLabels": false,
+        "sortOrder": "Descending",
+        "wrapLogMessage": true
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 5,
+      "title": "Falhas e recuperação do Kafka/TOR",
+      "type": "logs",
+      "datasource": {
+        "type": "loki",
+        "uid": "instagram-loki"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 40
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{service=~\"instagram-api|instagram-scraper|instagram-tor\"} | json | level=~\"warn|error|fatal\"",
+          "datasource": {
+            "type": "loki",
+            "uid": "instagram-loki"
+          }
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "showLabels": false,
+        "sortOrder": "Descending",
+        "wrapLogMessage": true
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    }
+  ],
+  "templating": {
+    "list": []
+  },
+  "timezone": "browser"
+}

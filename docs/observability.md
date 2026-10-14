@@ -33,3 +33,50 @@ curl -fsS http://127.0.0.1:3000/metrics
 ```
 
 O Docker Desktop no macOS executa os contêineres numa VM Linux. Por isso o cAdvisor com acesso ao host não foi ativado: ele exigiria privilégios amplos e não representaria o uso do SSD do macOS com precisão. Para uso instantâneo de CPU/memória por contêiner, rode `docker stats`; para capacidade do SSD, use `df -h /Volumes/Portatil`. Os painéis aqui verificam disponibilidade dos serviços e estado da aplicação/banco.
+
+## Tor
+
+Painel **Instagram Tor — conexões e erros** (`/d/instagram-tor-logs`).
+O gateway escreve JSON em `data/tor/logs/tor.log`, com rotação de 10 MiB e 14 backups,
+e também no console Docker. Alloy publica no Loki com `service="instagram-tor"`.
+
+- `tor_connection_received`: conexão recebida, com destino e `streamId`.
+- `tor_connection_succeeded`: túnel estabelecido; `durationMs` é o tempo até estabelecer.
+- `tor_connection_failed`: falha terminal, com motivo quando fornecido pelo Tor.
+- `tor_connection_retry`: tentativa destacada do circuito, ainda passível de repetição.
+- `tor_connection_closed`: encerramento e duração total observada da conexão.
+- `tor_control_request`: método, rota conhecida, status, duração e resultado das chamadas de controle.
+- `tor_rotation`: IP anterior/novo e confirmação de mudança.
+- `tor_daemon_message`: inicialização, bootstrap e avisos do próprio Tor com SafeLogging ativo.
+
+Consulta: `{service="instagram-tor"} | json`. Identificadores e destinos são campos JSON,
+não labels Loki. Senhas, cookies, tokens e conteúdo das requisições HTTPS não são registrados.
+Os códigos HTTP do Instagram aparecem no scraper; sucesso de túnel não confirma sucesso da leitura.
+Uma reconexão do observador pode perder eventos durante a interrupção, registrada nos logs.
+
+O scraper mantém a mesma conta enquanto disponível, autentica outras contas conforme a demanda
+e registra `instagram_active_login_changed` ao trocar. O fallback Tor é ativado após esgotar
+as contas disponíveis, com `tor_fallback_after_accounts_exhausted`. Os prazos de pausa por conta
+continuam válidos: mudar o IP não remove automaticamente restrições de uma conta.
+
+Para executar API, scraper e gateway juntos no Docker local:
+
+```sh
+docker compose -f compose.yaml -f compose.tor.yaml -f compose.tor-local.yaml up -d --build
+```
+
+O gateway também pode subir sozinho com `docker compose -f compose.tor.yaml up -d --build`.
+O frontend permanece local com Turbopack.
+
+## Prioridade e atrasos das métricas
+
+No painel [eventos e controle da coleta](http://localhost:3001/d/instagram-scraping-control),
+o painel de métricas mostra `profile_metric_collected`, `profile_metric_delayed` e
+os jobs da fila `metrics`. Atrasos incluem motivo e `nextRetryAt`; não são registrados
+como uma coleta concluída. Falhas transitórias continuam pendentes no MongoDB mesmo
+após reinícios e esgotamento do orçamento comum de tentativas.
+
+As contas preferidas aparecem em `instagram_task_login_assigned`, com tarefa,
+índice preferido, índice usado e indicação de fallback. `scraping_http_result`
+inclui a prioridade HTTP e apenas o caminho de redirecionamento, sem query string
+ou cookies. Respostas 401/302 precisam ser investigadas separadamente de rate limit.

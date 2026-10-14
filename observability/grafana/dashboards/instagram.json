@@ -385,6 +385,35 @@
         "sortOrder": "Descending",
         "enableLogDetails": true
       }
+    },
+    {
+      "id": 21,
+      "type": "logs",
+      "title": "Tor — destinos, duração, controle e erros",
+      "gridPos": {
+        "x": 0,
+        "y": 84,
+        "w": 24,
+        "h": 20
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "instagram-loki"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{service=\"instagram-tor\"} | json"
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "showLabels": false,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending",
+        "enableLogDetails": true
+      },
+      "description": "Destino e streamId identificam conexões HTTPS. Inclui inicialização, disponibilidade do observador, chamadas de controle e rotação. Não registra senhas, cookies, cabeçalhos ou conteúdo HTTPS."
     }
   ],
   "links": [
@@ -398,6 +427,12 @@
       "title": "Logs do scraper",
       "type": "link",
       "url": "/d/instagram-scraper-logs",
+      "targetBlank": false
+    },
+    {
+      "title": "Logs Tor",
+      "type": "link",
+      "url": "/d/instagram-tor-logs",
       "targetBlank": false
     }
   ]

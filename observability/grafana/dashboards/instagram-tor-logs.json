@@ -1,0 +1,129 @@
+{
+  "id": null,
+  "uid": "instagram-tor-logs",
+  "title": "Instagram Tor — conexões e erros",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "refresh": "5s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "tags": [
+    "instagram",
+    "logs",
+    "metrics",
+    "operations"
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "level",
+        "label": "Nível",
+        "type": "custom",
+        "query": "info,warn,error,fatal,debug",
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        }
+      },
+      {
+        "name": "job",
+        "label": "Destino, stream ou requisição",
+        "type": "textbox",
+        "current": {
+          "text": "",
+          "value": ""
+        }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Eventos por nível",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 7
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "instagram-loki"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (level) (count_over_time({service=\"instagram-tor\"}[1m]))",
+          "legendFormat": "{{level}}"
+        }
+      ],
+      "description": "Quantidade de linhas de log por minuto. Não representa requisições ao Instagram nem postagens únicas."
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Conexões recebidas, estabelecidas e falhas",
+      "gridPos": {
+        "x": 0,
+        "y": 7,
+        "w": 24,
+        "h": 8
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "instagram-loki"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (event) (count_over_time({service=\"instagram-tor\"} | json | event=~\"tor_connection_received|tor_connection_succeeded|tor_connection_failed|tor_connection_retry\" [1m]))",
+          "legendFormat": "{{event}}"
+        }
+      ],
+      "description": "Eventos de transporte Tor. SUCCEEDED confirma o túnel estabelecido, não o resultado HTTP do Instagram. DETACHED é uma tentativa que pode ser refeita."
+    },
+    {
+      "id": 20,
+      "type": "logs",
+      "title": "Tor — destinos, duração, controle e erros",
+      "gridPos": {
+        "x": 0,
+        "y": 15,
+        "w": 24,
+        "h": 20
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "instagram-loki"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{service=\"instagram-tor\",level=~\"$level\"} |= \"$job\" | json"
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "showLabels": false,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending",
+        "enableLogDetails": true
+      },
+      "description": "Destino e streamId identificam conexões HTTPS. Inclui inicialização, disponibilidade do observador, chamadas de controle e rotação. Não registra senhas, cookies, cabeçalhos ou conteúdo HTTPS."
+    }
+  ],
+  "links": [
+    {
+      "title": "Operações",
+      "type": "link",
+      "url": "/d/instagram-api",
+      "targetBlank": false
+    }
+  ]
+}

@@ -1,5 +1,6 @@
 local.file_match "api" {
   path_targets = [
+    {"__path__" = "/var/log/instagram-tor/tor.log*", "service" = "instagram-tor"},
     {"__path__" = "/var/log/instagram/api*.log", "service" = "instagram-api"},
     {"__path__" = "/var/log/instagram/scraper*.log", "service" = "instagram-scraper"},
     {"__path__" = "/var/log/instagram-api/api*.log", "service" = "instagram-api"},
