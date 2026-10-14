@@ -54,3 +54,13 @@ export async function deleteWorkspace(id: string, confirmationName: string) {
     return result;
   } catch (error) { return { error: error instanceof Error ? error.message : 'Não foi possível excluir o workspace.' }; }
 }
+
+export async function previewInvitation(token: string) {
+  try {
+    const { iamBase } = await import('@/core/auth/session');
+    const response = await fetch(`${iamBase()}/workspace-invitations/preview`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }), cache: 'no-store', signal: AbortSignal.timeout(5000) });
+    const body = await response.json();
+    if (!response.ok) return { error: body.message as string };
+    return { invitation: body as { email: string; workspaceName: string; expiresAt: string; hasAccount: boolean } };
+  } catch { return { error: 'Não foi possível verificar o convite. Tente novamente.' }; }
+}

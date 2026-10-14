@@ -40,6 +40,11 @@ export function identityHandler(service: IdentityService, health: () => Promise<
         result = await workspaces.deletedWorkspaces(url.searchParams.get('afterTime') ?? undefined,
           url.searchParams.get('afterId') ?? undefined);
       }
+      else if (workspaces && request.method === 'POST' && path === '/workspace-invitations/preview') {
+        await service.limit(`invitation-preview:${ip}`, undefined, 30);
+        const body = await jsonBody(request) as Record<string, unknown>;
+        result = await workspaces.previewInvitation(body?.token);
+      }
       else if (request.method === 'POST' && ['/auth/register', '/auth/login', '/auth/forgot-password', '/auth/reset-password'].includes(path)) {
         // Only the socket address is trusted, never a client-supplied forwarding header.
         await service.limit(ip);

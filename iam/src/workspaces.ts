@@ -201,8 +201,21 @@ export class WorkspaceService {
     if (!id || !(await this.db.collection<{ _id: string }>(kind).deleteOne({ _id: id, workspaceId })).deletedCount) throw new IdentityError(404, 'Registro não encontrado.');
     return { message: 'Registro removido.' };
   }
+  async previewInvitation(token: unknown) {
+    if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token)) throw new IdentityError(400, 'Abra o link de convite recebido por e-mail.');
+    const invitation = await this.collection<Invitation>('workspace_invitations').findOne({ digest: tokenDigest(token), acceptedAt: { $exists: false }, expiresAt: { $gt: new Date() } });
+    if (!invitation) throw new IdentityError(400, 'Este convite expirou ou já foi utilizado.');
+    const workspace = await this.collection<Workspace>('workspaces').findOne({ _id: invitation.workspaceId, deletedAt: { $exists: false } });
+    if (!workspace) throw new IdentityError(400, 'Este workspace não está mais disponível.');
+    const account = await this.db.collection('users').findOne({ email: invitation.email }, { projection: { _id: 1 } });
+    return { email: invitation.email, workspaceName: workspace.name, expiresAt: invitation.expiresAt.toISOString(), hasAccount: !!account };
+  }
   async accept(user: { id: string; email: string }, token: unknown) {
     if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token)) throw new IdentityError(400, 'Convite inválido.');
+    await this.previewInvitation(token);
+    const pending = await this.collection<Invitation>('workspace_invitations').findOne({ digest: tokenDigest(token) });
+    const target = pending && await this.collection<Workspace>('workspaces').findOne({ _id: pending.workspaceId, deletedAt: { $exists: false } });
+    if (!target || target.ownerId === user.id) throw new IdentityError(400, 'Convite inválido.');
     const invitation = await this.collection<Invitation>('workspace_invitations').findOneAndUpdate({ digest: tokenDigest(token), email: user.email,
       acceptedAt: { $exists: false }, expiresAt: { $gt: new Date() } }, { $set: { acceptedAt: new Date() } }, { returnDocument: 'after' });
     if (!invitation) throw new IdentityError(400, 'Convite inválido, expirado ou destinado a outro e-mail.');
