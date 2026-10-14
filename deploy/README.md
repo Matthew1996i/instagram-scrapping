@@ -8,7 +8,35 @@ A stack de produção usa `compose.vps.yaml` e reutiliza Grafana e Prometheus da
 - Banco: volume `instagram-production_mongo_data`.
 - Redis pode reconstruir as filas a partir dos trabalhos persistidos no MongoDB.
 - Sessões, cursores e pausas persistem em MongoDB e `/opt/instagram-api/data`.
-- A API local deve ficar parada após a migração para não duplicar coletas.
+- O coletor local deve ficar parado após a migração para não duplicar coletas.
+
+## Atualização com serviços separados
+
+`compose.vps.yaml` executa API, scraper e Kafka como serviços independentes. O Kafka
+usa o volume `instagram-production_kafka_data`, sem portas públicas. A API publica
+eventos; o scraper mantém sessões e checkpoints nos volumes anteriores. Os logs
+ficam em `api/data/logs`, `scraper/data/logs` e `data/tor/logs`, coletados pelo Alloy.
+
+Para atualizar a instalação existente, prepare o código em
+`/opt/instagram-releases/<release>`, sem `.env`, banco ou sessões locais:
+
+```sh
+python3 <stage>/deploy/activate-release.py prepare <stage>
+python3 <stage>/deploy/activate-release.py build <stage>
+python3 <stage>/deploy/activate-release.py activate <stage>
+# Associe/verifique a conta antes de retomar o coletor (procedimento abaixo).
+python3 <stage>/deploy/activate-release.py resume <stage>
+python3 /opt/instagram-api/deploy/sync-dokploy.py
+python3 /opt/instagram-api/deploy/integrate-monitoring.py
+```
+
+O script preserva as credenciais da VPS, prepara imagens antes de parar a versão
+antiga e salva backup do código, sessões, banco e imagens em `backups/<release>`.
+O backup inclui todos os bancos, inclusive IAM. O coletor fica parado após a
+ativação até que a associação de conta seja validada. As contagens de perfis, publicações, comentários e métricas são conferidas antes
+e depois. O frontend fica indisponível durante a troca e o backup consistente.
+O Traefik encaminha `/images` e `/profiles/:username/avatar` à API, sob a mesma
+autenticação do painel; o frontend usa URLs relativas em produção.
 
 ## Produção ativa
 
@@ -71,3 +99,25 @@ ssh -N -L 4002:127.0.0.1:3002 root@SUA_VPS
 ```
 
 Confirme `/health`, os perfis cadastrados, histórico, publicações, comentários, pausas e jobs. Confira também os targets do Prometheus e os logs no Grafana. Nunca use `docker compose down -v` para atualizar a stack.
+
+## Conta e dados na primeira atualização com IAM
+
+Não substitua o banco da VPS por um dump local. Faça um export filtrado pelos
+workspaces e assinaturas da conta autorizada; arquivos de conta (incluindo hash
+de senha) devem ter modo 600, fora do Git. Não transfira sessões de autenticação,
+segredos de infraestrutura, filas ou cursores de coleta locais.
+
+`deploy/migrate-account.cjs` executa dentro do container da API, com arquivos
+privados `/tmp/lince-owner-{account.ejson,manifest.json,captures.ndjson.gz}`.
+As fases são `check`, `import`, `associate` e `verify`. Cada captura é validada
+contra os perfis, publicações e comentários do manifesto. A importação preserva
+registros mais novos e une os históricos disponíveis; a associação usa o mesmo
+login local quando não existe uma conta de produção com o mesmo e-mail.
+
+A validação cria uma sessão de curta duração, confere os workspaces, as leituras
+da API e as páginas do painel, e revoga a sessão ao terminar. Depois de conferir
+a saída `verified: true` e as contagens do banco, salve o resultado sem tokens em
+`backups/<release>/account-association-verified.json`. Só então execute `resume`.
+Remova os arquivos privados de `/tmp` do container e mantenha apenas a cópia
+protegida do backup. Os scripts antigos de verificação sem sessão IAM não servem
+para esta versão.

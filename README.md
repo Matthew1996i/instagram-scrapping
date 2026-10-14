@@ -2,8 +2,8 @@
 
 | Projeto | Responsabilidade | Execução atual |
 | --- | --- | --- |
-| [api/](api/README.md) | API HTTP de leitura do MongoDB | Docker, porta 3000 |
-| [scraper/](scraper/README.md) | Coleta, filas, agendamento e gravação no MongoDB | Docker, sem portas HTTP |
+| [api/](api/README.md) | Consultas, cadastro e publicação de eventos Kafka | Docker, porta 3000 |
+| [scraper/](scraper/README.md) | Coleta, filas, agendamento e gravação no MongoDB | Local em desenvolvimento, sem portas HTTP |
 | [web/](web/README.md) | Painel de consulta | Local com Turbopack, porta 3002 |
 
 Cada projeto tem seu próprio `package.json`, lockfile, código e Dockerfile.
@@ -16,7 +16,7 @@ MongoDB; mudanças nesse contrato precisam permanecer compatíveis.
 Na raiz, o Compose mantém a infraestrutura e os volumes existentes. Configure `.env`.
 
 ```sh
-# API e MongoDB; não inicia scraper nem Redis.
+# API, MongoDB e Kafka; não inicia scraper nem Redis.
 docker compose up -d --build instagram-api
 
 # Scraper, MongoDB, Redis e CAPTCHA; não inicia API nem frontend.
@@ -32,6 +32,21 @@ pasta, copie `.env.example` para `.env`, configure as conexões externas e execu
 `docker compose up -d --build`. Os Compose individuais não criam a infraestrutura.
 Em Linux, substitua `host.docker.internal` pelo endereço das dependências.
 Não abra dois scrapers sobre o mesmo perfil de navegador.
+
+## Scraper local em desenvolvimento
+
+Com MongoDB, Redis, Kafka e CAPTCHA disponíveis no Docker:
+
+```sh
+# Pare o scraper do Docker antes de iniciar a instância local.
+docker compose stop instagram-scraper
+npm run dev:local:scraper
+```
+
+O comando reutiliza o `.env` da raiz, as sessões em `data/`, o journal existente e
+os endpoints locais da infraestrutura. Compila e reinicia o scraper quando o código
+muda. Os logs ficam em `scraper/data/logs/scraper.log`, coletados pelo Alloy para
+`service=instagram-scraper` no Grafana. A API pode permanecer no Docker.
 
 ## Frontend local com Turbopack
 
@@ -73,3 +88,10 @@ npm --prefix scraper test
 npm --prefix web run typecheck
 npm --prefix web test
 ```
+
+Logs do Tor: [conexões, sucessos e erros](http://127.0.0.1:3001/d/instagram-tor-logs). Veja [observabilidade](docs/observability.md#tor) para os eventos e limites da inspeção HTTPS.
+# Contas e autenticação
+
+O painel usa o microserviço IAM para login, cadastro e recuperação de senha.
+Consulte [docs/iam.md](docs/iam.md) para iniciar os serviços locais, configurar
+SMTP e associar cadastros antigos aos respectivos usuários.

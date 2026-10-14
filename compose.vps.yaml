@@ -1,10 +1,64 @@
 # Production stack. Grafana and Prometheus are shared services already on the VPS.
 services:
+  kafka:
+    image: apache/kafka:3.9.1
+    init: true
+    restart: unless-stopped
+    mem_limit: 1g
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_LOG_RETENTION_HOURS: 24
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx512m
+    volumes: [kafka_data:/var/lib/kafka/data, "${DEPLOY_ROOT:-.}/deploy/kafka-healthcheck.sh:/opt/kafka/healthcheck.sh:ro"]
+    healthcheck:
+      test: ["CMD", "timeout", "10", "bash", "/opt/kafka/healthcheck.sh"]
+      interval: 120s
+      timeout: 30s
+      retries: 10
+      start_period: 30s
+  instagram-iam:
+    build: ${DEPLOY_ROOT:-.}/iam
+    restart: unless-stopped
+    environment:
+      IAM_HOST: 0.0.0.0
+      IAM_PORT: 3005
+      IAM_SERVICE_KEY: ${IAM_SERVICE_KEY:-${API_KEY:?Set API_KEY in .env}}
+      IAM_MONGODB_URI: mongodb://instagram:${MONGO_PASSWORD:?Set MONGO_PASSWORD}@mongo:27017/instagram_iam?authSource=admin
+      IAM_MONGODB_DATABASE: instagram_iam
+      WEB_PUBLIC_URL: ${WEB_PUBLIC_URL:-http://localhost:3002}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_SECURE: ${SMTP_SECURE:-false}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-Radar de marca <no-reply@localhost>}
+    depends_on:
+      mongo:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3005/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
   metrics-web:
     build: ${DEPLOY_ROOT:-.}/web
     restart: unless-stopped
     environment:
       INSTAGRAM_API_URL: http://instagram-api:3000
+      IAM_URL: http://instagram-iam:3005
       API_KEY: ${API_KEY:?Set API_KEY}
     depends_on:
       instagram-api:
@@ -22,21 +76,32 @@ services:
       target: api
     init: true
     restart: unless-stopped
+    mem_limit: 512m
     environment:
       PORT: 3000
+      IAM_URL: http://instagram-iam:3005
+      IAM_SERVICE_KEY: ${IAM_SERVICE_KEY:-${API_KEY:?Set API_KEY in .env}}
+      API_RATE_LIMIT: ${API_RATE_LIMIT:-240}
       API_KEY: ${API_KEY:?Set API_KEY in .env}
+      JEV_KEY_ENCRYPTION_SECRET: ${JEV_KEY_ENCRYPTION_SECRET:-${API_KEY:-}}
+      TYPESAFE_API_KEY: ${TYPESAFE_API_KEY:-}
       MONGODB_URI: mongodb://instagram:${MONGO_PASSWORD:?Set MONGO_PASSWORD in .env}@mongo:27017/instagram?authSource=admin
       API_MONGODB_URI: ${API_MONGODB_URI:-}
       MONGODB_DATABASE: instagram
+      KAFKA_BROKERS: kafka:9092
       LOG_DIR: /app/data/logs
       OTEL_SERVICE_NAME: instagram-api
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://instagram-tempo:4318/v1/traces
     depends_on:
+      instagram-iam:
+        condition: service_healthy
       mongo:
+        condition: service_healthy
+      kafka:
         condition: service_healthy
     ports: ["127.0.0.1:3004:3000"]
     volumes:
-      - ${DEPLOY_ROOT:-.}/data/logs:/app/data/logs
+      - ${DEPLOY_ROOT:-.}/api/data/logs:/app/data/logs
     networks:
       default: {}
       dokploy-network:
@@ -53,6 +118,9 @@ services:
       target: scraper
     init: true
     restart: unless-stopped
+    mem_limit: 3g
+    cpus: 0.5
+    memswap_limit: 4g
     stop_grace_period: 150s
     env_file: ${DEPLOY_ROOT:-.}/.env
     environment:
@@ -64,6 +132,8 @@ services:
       MONGODB_DATABASE: instagram
       REDIS_HOST: redis
       REDIS_PORT: 6379
+      KAFKA_BROKERS: kafka:9092
+      COLLECTION_ENABLED: "true"
       HEADLESS: "false"
       AUTOMATION_PROFILE_DIR: /app/browser-profile
       API_KEY: ""
@@ -76,10 +146,13 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      kafka:
+        condition: service_healthy
       captcha-audio:
         condition: service_healthy
     volumes:
       - ${DEPLOY_ROOT:-.}/data:/app/data
+      - ${DEPLOY_ROOT:-.}/scraper/data/logs:/app/data/logs
       - browser_profile:/app/browser-profile
     shm_size: 1gb
     logging:
@@ -109,6 +182,7 @@ services:
       start_period: 30s
   mongo:
     image: mongo:7.0
+    init: true
     restart: unless-stopped
     ports: ["127.0.0.1:27017:27017"]
     environment:
@@ -117,9 +191,9 @@ services:
       MONGO_INITDB_DATABASE: instagram
     volumes: [mongo_data:/data/db]
     healthcheck:
-      test: ["CMD-SHELL", "mongosh --quiet --username $$MONGO_INITDB_ROOT_USERNAME --password $$MONGO_INITDB_ROOT_PASSWORD --authenticationDatabase admin --eval 'db.adminCommand({ping:1}).ok' | grep -q 1"]
-      interval: 10s
-      timeout: 5s
+      test: ["CMD-SHELL", "exec mongosh --quiet --username $$MONGO_INITDB_ROOT_USERNAME --password $$MONGO_INITDB_ROOT_PASSWORD --authenticationDatabase admin --eval 'quit(db.adminCommand({ping:1}).ok ? 0 : 1)'"]
+      interval: 120s
+      timeout: 30s
       retries: 15
       start_period: 20s
   redis:
@@ -175,12 +249,14 @@ services:
       - ${DEPLOY_ROOT:-.}/data/logs:/var/log/instagram:ro
       - ${DEPLOY_ROOT:-.}/api/data/logs:/var/log/instagram-api:ro
       - ${DEPLOY_ROOT:-.}/scraper/data/logs:/var/log/instagram-scraper:ro
+      - ${DEPLOY_ROOT:-.}/data/tor/logs:/var/log/instagram-tor:ro
       - alloy_data:/var/lib/alloy/data
     networks: [dokploy-network]
 networks:
   dokploy-network:
     external: true
 volumes:
+  kafka_data:
   browser_profile:
   mongo_data:
   redis_data:
