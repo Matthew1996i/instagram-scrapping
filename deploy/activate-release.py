@@ -95,18 +95,7 @@ def activate():
         path = ROOT / service / 'data' / 'logs'
         path.mkdir(parents=True, exist_ok=True)
         os.chown(path, uid, uid)
-    config = pathlib.Path('/etc/dokploy/traefik/dynamic/instametrics.yml')
-    shutil.copy2(config, BACKUP / 'traefik-before.json')
-    routing = json.loads(config.read_text())
-    routing['http']['routers']['instametrics-assets'] = {
-        'rule': 'Host(`instametrics.stellavia.com.br`) && (Path(`/images`) || PathRegexp(`^/profiles/[A-Za-z0-9._]+/avatar$`))',
-        'entryPoints': ['websecure'], 'middlewares': ['instametrics-auth'],
-        'service': 'instametrics-assets', 'priority': 100,
-        'tls': {'certResolver': 'letsencrypt'}}
-    routing['http']['services']['instametrics-assets'] = {'loadBalancer': {'servers': [{'url': 'http://instagram-api:3000'}]}}
-    temporary = config.with_suffix('.tmp')
-    temporary.write_text(json.dumps(routing, indent=2))
-    temporary.replace(config)
+    run(['python3', str(ROOT / 'deploy' / 'remove-browser-auth.py')])
     finish()
 
 

@@ -35,16 +35,15 @@ antiga e salva backup do código, sessões, banco e imagens em `backups/<release
 O backup inclui todos os bancos, inclusive IAM. O coletor fica parado após a
 ativação até que a associação de conta seja validada. As contagens de perfis, publicações, comentários e métricas são conferidas antes
 e depois. O frontend fica indisponível durante a troca e o backup consistente.
-O Traefik encaminha `/images` e `/profiles/:username/avatar` à API, sob a mesma
-autenticação do painel; o frontend usa URLs relativas em produção.
+As imagens passam pelo proxy `/api/assets` do frontend, que exige sessão do Lince.
 
 ## Produção ativa
 
 - Frontend: https://lince.stellavia.com.br
 - Grafana: https://grafana.stellavia.com.br/d/instagram-api
 - Dokploy: https://dokploy.stellavia.com.br/dashboard/projects
-- O frontend exige autenticação HTTP Basic no Traefik. Credenciais ficam em `/opt/instagram-api/frontend-access.json` (modo `600`); uma cópia local está em `data/frontend-access.json`, ignorada pelo Git.
-- A rota está cadastrada no Dokploy para `metrics-web:3002` e configurada em `/etc/dokploy/traefik/dynamic/instametrics.yml`. O middleware `instametrics-auth@file` deve ser preservado ao editar o domínio.
+- O acesso usa o login da conta no Lince. Não há autenticação HTTP Basic adicional no navegador.
+- A rota está cadastrada no Dokploy para `metrics-web:3002` e configurada em `/etc/dokploy/traefik/dynamic/instametrics.yml`. Não associe o middleware legado `instametrics-auth@file` ao domínio.
 - Backups da migração e das configurações anteriores ficam em `/opt/instagram-api/backups`, com acesso restrito.
 - A restauração inicial conferiu as 15 coleções, incluindo 1.519 publicações e 7.505 comentários. Pausas do Instagram e horários das filas foram preservados.
 
@@ -121,3 +120,5 @@ a saída `verified: true` e as contagens do banco, salve o resultado sem tokens 
 Remova os arquivos privados de `/tmp` do container e mantenha apenas a cópia
 protegida do backup. Os scripts antigos de verificação sem sessão IAM não servem
 para esta versão.
+
+Para remover o prompt legado em uma instalação existente, execute `python3 /opt/instagram-api/deploy/remove-browser-auth.py`. O script salva backup do Traefik e Dokploy e preserva o redirecionamento HTTPS.
