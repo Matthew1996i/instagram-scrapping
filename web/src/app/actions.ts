@@ -23,10 +23,14 @@ export async function updateProfile(form: FormData) {
 
 export async function deleteProfile(form: FormData) {
   const username = String(form.get('username') || '');
+  await deleteProfileFromCard(username);
+  redirect('/');
+}
+
+export async function deleteProfileFromCard(username: string) {
   if (!/^[a-z0-9._]{1,30}$/.test(username)) throw new Error('Perfil inválido');
   await removeProfile(username);
   revalidatePath('/');
-  redirect('/');
 }
 
 export async function configureJev(form: FormData) {

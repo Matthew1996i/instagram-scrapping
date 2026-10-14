@@ -1,0 +1,45 @@
+.auth-story {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  min-height: calc(100dvh - 32px);
+  margin: 16px 0 16px 16px;
+  padding: 36px 48px 28px;
+  overflow: hidden;
+  border-radius: 18px;
+  background: #111d31;
+  color: #fff;
+}
+.auth-story-photo { z-index: -2; object-fit: cover; object-position: 52% 38%; }
+.auth-story::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: linear-gradient(180deg, rgb(10 20 38 / 48%) 0%, rgb(10 20 38 / 5%) 30%, rgb(10 20 38 / 28%) 46%, rgb(10 20 38 / 91%) 77%, #111d31 100%);
+}
+.auth-story .auth-brand { display: inline-flex; width: fit-content; }
+.auth-story .brand-wordmark { color: #fff; }
+.auth-story .brand-wordmark-symbol { filter: brightness(0) invert(1); }
+.auth-story-content { margin-top: auto; padding: 220px 0 36px; }
+.auth-story-content .eyebrow { display: block; margin-bottom: 20px; color: #d2dbea; font-size: 9px; letter-spacing: .13em; line-height: 1.8; }
+.auth-story-content h2 { margin: 0 0 20px; font-size: clamp(38px, 4.1vw, 64px); font-weight: 500; line-height: 1.05; letter-spacing: -.05em; text-wrap: balance; }
+.auth-story-content > p { margin: 0; color: #d2dbea; font-size: 13px; line-height: 1.8; }
+.auth-story-footer { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin: 0; padding-top: 20px; border-top: 1px solid rgb(255 255 255 / 18%); color: #b8c7dc; font-size: 10px; }
+.auth-story-footer a { font-size: 9px; color: #b8c7dc; text-underline-offset: 3px; }
+.auth-story-footer a:hover { color: #fff; text-decoration: underline; }
+@media (max-width: 1100px) {
+  .auth-story { padding: 32px; }
+  .auth-story-content .eyebrow { max-width: 240px; }
+}
+@media (max-width: 700px) {
+  .auth-story { min-height: 240px; margin: 12px 12px 0; padding: 22px 24px; border-radius: 14px; }
+  .auth-story-photo { object-position: 50% 43%; }
+  .auth-story::before { background: linear-gradient(90deg, rgb(10 20 38 / 86%), rgb(10 20 38 / 12%)); }
+  .auth-story .brand-wordmark { font-size: 24px; }
+  .auth-story .brand-wordmark-symbol { width: 28px; height: 28px; }
+  .auth-story-content { padding: 30px 0 0; }
+  .auth-story-content h2 { max-width: 240px; margin: 0; font-size: 30px; }
+  .auth-story-content .eyebrow, .auth-story-content > p, .auth-story-footer { display: none; }
+}

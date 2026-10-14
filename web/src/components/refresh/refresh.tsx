@@ -8,13 +8,13 @@ export function Refresh() {
   const pathname = usePathname();
   const [refreshing, startTransition] = useTransition();
   useEffect(() => {
-    if (refreshing) return;
+    if (refreshing || pathname !== '/') return;
     const refresh = () => {
       if (document.visibilityState === 'visible') startTransition(() => router.refresh());
     };
-    // Initial metrics can arrive before profile metadata and analysis finish.
-    // Keep the listing synchronized after the first counts become available.
-    const timer = window.setInterval(refresh, pathname === '/' ? 5000 : 60_000);
+    // Keep only the profile listing synchronized as its first collections arrive.
+    // Detail pages retain the user's filters and never refresh on a timer or focus.
+    const timer = window.setInterval(refresh, 5000);
     window.addEventListener('focus', refresh);
     document.addEventListener('visibilitychange', refresh);
     return () => {

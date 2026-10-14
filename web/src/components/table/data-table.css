@@ -1,0 +1,40 @@
+.data-table .ant-table-thead > tr > th { height: 36px; padding: 8px 12px; font-size: 11px; line-height: 18px; font-weight: 500; }
+.data-table .ant-table-tbody > tr.data-table-row:not(.ant-table-placeholder) > td { height: 44px; padding: 6px 12px; font-size: 11px; line-height: 16px; vertical-align: middle; border-bottom: 1px solid var(--border); }
+.data-table .ant-table-tbody > tr.data-table-row:hover > td { background: var(--surface-secondary); }
+.data-table .table-profile strong { font-size: 11px; line-height: 16px; }
+.data-table .table-profile small { font-size: 10px; line-height: 14px; margin-top: 2px; }
+.data-table .ant-btn { font-size: 11px; height: 30px; padding-inline: 10px; box-shadow: none; }
+.data-table .workspace-row-actions { align-items: center; gap: 8px; }
+.data-table .ant-pagination { font-size: 11px; }
+.data-table .ant-table-tbody > tr:focus:not(:focus-visible) { outline: none; }
+.data-table .ant-table-tbody > tr:focus-visible { outline: 1px solid var(--border-strong); outline-offset: -1px; }
+.workspace-paper-tabs .ant-tabs-content:focus, .workspace-paper-tabs .ant-tabs-tabpane:focus, .workspace-paper-tabs [role="tabpanel"]:focus { outline: none; box-shadow: none; }
+.table-empty-state h3 { font-size: 14px; }
+.table-empty-state p { font-size: 11px; }
+.profiles-toolbar .table-toolbar { padding: 8px; gap: 8px; }
+.profiles-toolbar .table-toolbar .table-toolbar-search.ant-input-affix-wrapper,
+.profiles-toolbar .table-toolbar .table-toolbar-filter.ant-select { height: 32px; font-size: 11px; }
+.profiles-toolbar .table-toolbar-action .ant-btn,
+.profiles-toolbar .table-toolbar-action > button { height: 32px; min-height: 32px; padding: 4px 10px; font-size: 11px; }
+.workspace-paper-tabs .profiles-toolbar .table-toolbar { padding: 0; }
+.workspace-settings .workspace-paper-tabs [role="tabpanel"]:focus-visible { outline: none; box-shadow: none; }
+.workspace-settings .workspace-paper-tabs.ant-tabs-card > .ant-tabs-nav .ant-tabs-tab { min-height: 32px; padding: 6px 12px; line-height: 18px; }
+.workspace-settings .workspace-paper-tabs .ant-tabs-tab-btn { font-size: 11px; line-height: 18px; }
+/* Fill the available space on the first render, without client measurements. */
+.profiles-table.data-table { display: flex; flex-direction: column; gap: 8px; background: transparent; border: 0; border-radius: 0; overflow: visible; }
+.data-table > .ant-table-wrapper { border: 1px solid var(--border); border-radius: 8px; background: var(--surface); overflow: hidden; box-shadow: var(--shadow-soft); }
+.data-table .ant-table-wrapper, .data-table .ant-table-wrapper > .ant-spin, .data-table .ant-spin-nested-loading, .data-table .ant-spin-container,
+.data-table .ant-table, .data-table .ant-table-container { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; }
+.data-table .ant-table-header, .data-table .ant-pagination { flex: none; }
+.profilesShell .data-table .ant-table-body { flex: 1 1 0; min-height: 0; height: auto; overscroll-behavior: contain; }
+.data-table .ant-table-body:has(.ant-table-placeholder) { display: flex; }
+.data-table .ant-table-body:has(.ant-table-placeholder) > table { height: 100%; }
+.profiles-table.data-table .ant-table-tbody > tr.ant-table-placeholder > td.ant-table-cell { height: 100%; }
+
+.data-table-footer { display: flex; justify-content: flex-end; align-items: center; flex: none; min-height: 44px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.data-table-footer .ant-pagination { margin: 0; }
+
+.data-table .table-action.ant-btn { display: inline-flex; align-items: center; justify-content: center; width: 28px; min-width: 28px; height: 28px; padding: 0; border: 0; box-shadow: none; }
+.data-table .table-action.ant-btn:not(.ant-btn-dangerous) { color: var(--text-secondary); }
+.data-table .workspace-row-actions, .data-table .table-actions { display: flex; align-items: center; gap: 6px; }
+.data-table .table-action.ant-btn:focus-visible { outline: 1px solid var(--text-muted); outline-offset: 1px; }

@@ -1,0 +1,6 @@
+.brand-wordmark { display: inline-flex; align-items: center; gap: 10px; color: var(--text-primary, #111210); font-size: 30px; font-weight: 600; line-height: 1.25; letter-spacing: -.035em; font-kerning: normal; }
+.brand-wordmark-symbol { display: block; flex: none; width: 36px; height: 36px; object-fit: contain; }
+.brand-wordmark-compact { font-size: 25px; gap: 8px; }
+.brand-wordmark-compact .brand-wordmark-symbol { width: 32px; height: 32px; }
+.app-shell .sidebar-header .sidebar-brand > .brand-wordmark { display: inline-flex; flex-direction: row; flex-wrap: nowrap; align-items: center; white-space: nowrap; }
+.app-shell.sidebar-collapsed .brand-wordmark .brand-wordmark-label { display: none; }

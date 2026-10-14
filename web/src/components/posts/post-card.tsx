@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { PostImage } from './post-image';
 import type { MouseEvent } from 'react';
 import type { Post } from '@/services/profiles/profiles.types';
 import { number } from '@/shared/format';
@@ -18,10 +19,11 @@ export const PostCard = ({ post, profile, onOpen }: { post: Post; profile: strin
   };
   return <article className="postTile">
     <Link href={href} onClick={open} className="tileMain" aria-label={`Abrir ${post.type === 'reel' ? 'reel' : 'post'}: ${titleCharacters.slice(0, 100).join('')}`}>
-      <img src={media?.imageUrl || post.preview?.imageUrl || ''} alt={titleCharacters.slice(0, 120).join('')} loading="lazy" />
+      <PostImage shortcode={post.shortcode} src={media?.imageUrl || post.preview?.imageUrl || ''} alt={titleCharacters.slice(0, 120).join('')} loading="lazy" />
       {post.type === 'reel' && <span className="tileType"><ReelIcon /></span>}
     </Link>
     <div className="tileInfo"><Link href={href} onClick={open} className="tileCaption">{title}</Link>
+      {post.collectionComplete === false && <small className="postCollectionStatus">Coletando comentários…</small>}
       <div className="tileStats">
         {post.isDeleted && <DeletedMarker deletedAt={post.deletedAt} />}
         {metrics?.likeCount != null && <span title="Curtidas"><HeartIcon />{number(metrics.likeCount)}</span>}

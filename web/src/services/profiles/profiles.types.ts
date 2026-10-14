@@ -1,4 +1,5 @@
-export type Registration = { username: string; source: 'instagram'; enabled: boolean;
+export type Registration = { username: string; instagram_username?: string; source: 'instagram'; enabled: boolean;
+  analysis?: Analysis | null;
   next_run_at: string; updated_at: string;
   snapshot?: { fullName?: string | null; imageUrl?: string | null; category?: string | null;
     isVerified?: boolean | null; isPrivate?: boolean | null; fetchedAt?: string;
@@ -9,6 +10,7 @@ export type PostMetrics = { likeCount?: number | null; commentCount?: number | n
 export type Post = { shortcode: string; type: 'post' | 'reel'; url: string; firstSeen: string;
   collectedCommentCount?: number;
   readyForDisplay?: boolean;
+  collectionComplete?: boolean;
   isDeleted?: boolean; deletedAt?: string | null;
   media: { imageUrl?: string | null; title?: string | null; caption?: string | null; publishedAt?: string | null;
     metrics?: PostMetrics } | null;
@@ -18,7 +20,11 @@ export type Post = { shortcode: string; type: 'post' | 'reel'; url: string; firs
 export type Analysis = { status: string; model?: string; analyzedAt?: string;
   answers?: Record<string, { type: string; choice?: string; score?: number; noul?: number; confidence?: number;
     legend?: Record<string, string> }> };
-export type ProfileDetail = { registration: Registration; snapshot: { title?: string; description?: string;
+export type PostType = 'all' | 'post' | 'reel';
+export type PostPagination = { page: number; limit: number; type: PostType; total: number; totalPages: number; hasNext: boolean };
+export type ProfilePostPage = { posts: Post[]; pagination: PostPagination; postCounts: Record<PostType, number> };
+export type ProfileDetail = { pagination?: PostPagination; postCounts?: Record<PostType, number>;
+  registration: Registration; snapshot: { title?: string; description?: string;
   biography?: string | null; externalUrl?: string | null; category?: string | null;
   fullName?: string | null; isVerified?: boolean | null; isPrivate?: boolean | null;
   imageUrl?: string; fetchedAt?: string; discoveryComplete?: boolean;
@@ -33,10 +39,44 @@ export type StoredPost = Post & { comments: Array<{ id: string; username: string
   videoUrl?: string | null;
   assets?: Array<{ position: number; type: 'image' | 'video'; imageUrl: string | null; videoUrl: string | null;
     accessibilityCaption?: string | null }> };
-export type StoredPostRaw = { shortcode: string; type: 'post' | 'reel'; url: string; first_seen: string;
+export type StoredPostRaw = { collectionComplete?: boolean; shortcode: string; type: 'post' | 'reel'; url: string; first_seen: string;
   is_deleted?: boolean; deleted_at?: string | null;
   preview?: Post['preview'];
   title: string | null; caption: string | null; image_url: string | null; video_url?: string | null;
   author?: StoredPost['author']; published_at: string | null;
   metrics: PostMetrics | null; comments: StoredPost['comments']; likes: StoredPost['likes'];
   metricsHistory: StoredPost['metricsHistory']; assets?: StoredPost['assets'] };
+
+export type ProfileDashboard = {
+  totals: { publications: number; complete: number; paired: number; interactions: number;
+    likeCount: number; commentCount: number; shareCount: number; viewCount: number;
+    likeCountKnown: number; commentCountKnown: number; shareCountKnown: number; viewCountKnown: number } | null;
+  types: Array<{ _id: string; count: number }>;
+};
+
+export type ProfileAudience = {
+  cacheScope?: string;
+  comments?: CellComments['items'];
+  analysis?: PeriodAnalysis;
+  from: string; to: string; timezone: string;
+  heatmap: Array<{ day: number; hour: number; count: number }>;
+  people: { unique: number; recurrent: number };
+  totals: { comments: number; intent: number; pricing: number; booking: number; contact: number;
+    first: string | null; last: string | null; posts: number };
+  questions: { total: number; answered: number; responseMinutes: number | null; replies: number; answeredComments: number; comments: number;
+    evidence?: Array<{ id: string; shortcode: string; question: boolean; replies: number; responseMinutes: number | null;
+      responses: Array<{ id: string; username: string; text: string; createdAt: string }> }> };
+};
+export type PeriodAnalysis = { status: 'processing' | 'completed' | 'not_configured' | 'failed';
+  from: string; to: string; total: number; processed: number; model?: string;
+  signals: { pricing: number; booking: number; contact: number; intent: number; uncertain: number };
+  sentiment: { positive: number; neutral: number; negative: number; unclear: number };
+  interpretation?: Record<string, string>; error?: string; topics?: Record<string, number>; topicsStatus?: 'completed' | 'failed';
+  comments?: Array<{ id: string; createdAt: string; pricing: string; booking: string; contact: string; topic?: string; feedback?: string; purpose?: string; sentiment: keyof PeriodAnalysis['sentiment'] }> };
+export type AudienceCell = { day: number; hour: number };
+export type CellComments = { total: number; analysis: PeriodAnalysis;
+  items: Array<{ id: string; username: string; text: string; createdAt: string; shortcode: string }> };
+
+export type PublicationPerformance = { shortcode: string; type: PostType; url: string; media: Post['media']; measuredAt: string | null;
+  likes: number | null; comments: number | null; views: number | null; shares: number | null; saves: number | null; reposts: number | null; plays: number | null; interactions: number | null;
+  history: Array<{ at: string; likes: number | null; comments: number | null; views: number | null; plays: number | null; shares: number | null; saves: number | null; reposts: number | null }> };

@@ -1,0 +1,38 @@
+.dashboard-density .dashboard-overview { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--dashboard-gap); align-items: stretch; min-width: 0; }
+.dashboard-density .dashboard-summary-column { display: flex; flex-direction: column; gap: var(--dashboard-gap); min-width: 0; }
+.dashboard-density .dashboard-summary-column .publication-kpis { flex: 1; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.dashboard-density .dashboard-overview .profile-trend-charts { display: contents; }
+.dashboard-density .dashboard-overview .chartCard { height: auto; min-height: 236px; }
+.dashboard-density .dashboard-overview .chartArea { min-height: 100px; }
+.dashboard-density .brand-filters.brand-filters { padding: 6px 10px; gap: 6px 14px; }
+.dashboard-density .brand-filters .ant-picker { height: 32px; }
+.dashboard-density .dashboard-overview .chart-heading { align-items: flex-start; }
+.dashboard-density .dashboard-overview .followersChartSeries { font-size: 11px; }
+.dashboard-density .dashboard-overview .chart-heading .growth-current-unit { max-width: 100px; }
+.dashboard-density .dashboard-overview .growth-comparison { gap: 10px; }
+.dashboard-density .dashboard-overview .growth-comparison-item + .growth-comparison-item { padding-left: 10px; }
+.dashboard-density .dashboard-overview .brand-perception-content { grid-template-columns: minmax(110px, 160px) minmax(0, 1fr); gap: 10px; }
+.dashboard-density .dashboard-overview .brand-perception .sentiment-chart { height: 120px; }
+.dashboard-density .dashboard-overview .brand-perception > .ant-result { padding: 12px; gap: 8px; }
+.dashboard-density .dashboard-overview .brand-perception .ant-result-icon { margin: 0; }
+.dashboard-density .dashboard-overview .brand-perception .ant-result-icon > .anticon { font-size: 24px; }
+.dashboard-density .dashboard-overview .brand-perception .ant-result-title { font-size: 12px; line-height: 18px; }
+.dashboard-density .dashboard-context-grid.dashboard-context-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch; }
+.dashboard-density .dashboard-context-grid .feedback-legend-group > div { display: grid; grid-template-columns: 1fr; gap: 0; }
+.dashboard-density .dashboard-context-grid .feedback-legend button { padding: 4px 0; line-height: 16px; }
+@media (max-width: 1250px) {
+  .dashboard-density .dashboard-overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .dashboard-density .dashboard-summary-column { grid-column: 1 / -1; display: block; }
+  .dashboard-density .dashboard-summary-column .publication-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@media (max-width: 900px) {
+  .dashboard-density .dashboard-context-grid.dashboard-context-grid { grid-template-columns: 1fr; }
+  .dashboard-density .dashboard-overview .brand-perception-content { grid-template-columns: 1fr; }
+}
+@media (max-width: 700px) {
+  .dashboard-density .dashboard-overview { grid-template-columns: 1fr; }
+  .dashboard-density .dashboard-summary-column { display: flex; grid-column: auto; }
+  .dashboard-density .dashboard-summary-column .publication-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .dashboard-density .dashboard-overview .chartCard { min-height: 270px; }
+  .dashboard-density .dashboard-overview .brand-perception-content { grid-template-columns: minmax(110px, 150px) minmax(0, 1fr); }
+}

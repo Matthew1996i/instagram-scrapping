@@ -2,6 +2,7 @@
 
 import type { Analysis } from '@/services/profiles/profiles.types';
 import { date } from '@/shared/format';
+import { analysisChoices as choices } from '@/services/profiles/analysis-choices';
 
 const labels: Record<string, string> = {
   niche: 'Nicho principal', subniche: 'Especialidade', accountType: 'Tipo de perfil',
@@ -14,29 +15,7 @@ const labels: Record<string, string> = {
   discussesRisk: 'Discute riscos', requestsEngagement: 'Pede interação',
   offersAppointments: 'Oferece agendamentos',
 };
-const choices: Record<string, string> = {
-  health: 'Saúde', beauty: 'Beleza e estética', fitness: 'Atividade física', food: 'Gastronomia',
-  travel: 'Viagens', business: 'Negócios', education: 'Educação', technology: 'Tecnologia',
-  entertainment: 'Entretenimento', fashion: 'Moda', lifestyle: 'Estilo de vida', news: 'Notícias',
-  surgery: 'Cirurgia', dermatology: 'Dermatologia', dentistry: 'Odontologia',
-  nonSurgicalAesthetics: 'Estética não cirúrgica', preventiveHealth: 'Saúde preventiva',
-  nutrition: 'Nutrição', strengthTraining: 'Musculação', marketing: 'Marketing',
-  entrepreneurship: 'Empreendedorismo', software: 'Software', fashionStyle: 'Estilo e moda',
-  travelTips: 'Dicas de viagem', foodRecipes: 'Receitas', generalEducation: 'Educação geral',
-  individualProfessional: 'Profissional autônomo', clinic: 'Clínica', company: 'Empresa',
-  creator: 'Criador de conteúdo', newsOutlet: 'Veículo de notícias', community: 'Comunidade',
-  patients: 'Pacientes', consumers: 'Consumidores', professionals: 'Profissionais',
-  businesses: 'Empresas', local: 'Público local', creators: 'Criadores de conteúdo',
-  ptBR: 'Português brasileiro', ptPT: 'Português europeu', en: 'Inglês', es: 'Espanhol',
-  regional: 'Regional', national: 'Nacional', international: 'Internacional',
-  educate: 'Educar', generateLeads: 'Gerar contatos', sell: 'Vender',
-  showcaseResults: 'Mostrar resultados', entertain: 'Entreter', inform: 'Informar',
-  educational: 'Educativo', promotional: 'Promocional', personal: 'Pessoal', clinical: 'Técnico',
-  inspirational: 'Inspirador', humorous: 'Bem-humorado',
-  book: 'Agendar consulta', message: 'Enviar mensagem', comment: 'Comentar',
-  share: 'Compartilhar ou salvar', follow: 'Seguir', visitLink: 'Visitar site', buy: 'Comprar',
-  none: 'Nenhuma', mixed: 'Misto', unclear: 'Não determinado', other: 'Outro',
-};
+
 const scoreLevels: Record<string, string[]> = {
   commercialIntent: ['Sem promoção', 'Promoção ocasional', 'Educação e promoção', 'Principalmente promocional'],
   educationalValue: ['Sem explicação', 'Conselhos genéricos', 'Explicação útil', 'Explicação detalhada'],

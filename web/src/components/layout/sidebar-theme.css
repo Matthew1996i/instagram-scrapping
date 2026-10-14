@@ -1,0 +1,45 @@
+/* Lince: a concentrated blue identity around a neutral analysis canvas. */
+.app-shell .app-navigation {
+  --nav-background: #111d31;
+  --nav-surface: #1b2b44;
+  --nav-border: #2b3950;
+  --nav-text: #c4cfe0;
+  --nav-muted: #9baec9;
+  --nav-active: #243e68;
+  background: var(--nav-background);
+  border-right-color: var(--nav-border);
+}
+.app-shell .sidebar-header,
+.app-shell .sidebar-category + .sidebar-category,
+.app-shell .sidebar-account,
+.app-shell .sidebar-account-person { border-color: var(--nav-border); }
+.app-shell .sidebar-header .brand-wordmark { color: #f6f8ff; }
+.app-shell .sidebar-header .brand-wordmark-symbol { filter: brightness(0) invert(1); }
+.app-shell .sidebar-section-label { color: var(--nav-muted); }
+.app-shell .app-navigation .home-navigation { color: var(--nav-text); }
+.app-shell .app-navigation .home-navigation:hover { background: var(--nav-surface); color: #fff; }
+.app-shell .app-navigation .home-navigation.active {
+  color: #fff;
+  background: var(--nav-active);
+  border-color: #456596;
+  box-shadow: none;
+}
+.app-shell .sidebar-account { background: var(--nav-background); }
+.app-shell .sidebar-workspace-switcher { color: #f1f5ff; }
+.app-shell .sidebar-workspace-switcher:hover { background: var(--nav-surface); }
+.app-shell .sidebar-workspace-copy small,
+.app-shell .sidebar-workspace-switcher .workspace-switcher-icon,
+.app-shell .sidebar-account-panel .account-menu-text small { color: var(--nav-muted); }
+.app-shell .sidebar-account-panel .account-menu-text strong { color: var(--nav-text); }
+.app-shell .sidebar-account-panel .account-avatar {
+  background: var(--nav-surface);
+  border-color: #415471;
+  color: #e1e9fa;
+}
+.app-shell .sidebar-account-panel .sidebar-logout-action {
+  color: var(--nav-text);
+  background: transparent;
+  border-color: #415471;
+}
+.app-shell .sidebar-account-panel .sidebar-logout-action:hover { background: var(--nav-surface); color: #fff; }
+.app-shell .app-navigation :is(a, button):focus-visible { outline: 2px solid #a6c0ff; outline-offset: 2px; }

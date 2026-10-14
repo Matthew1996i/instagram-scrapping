@@ -1,41 +1,50 @@
 'use client';
 
-import { useMemo, useState } from 'react';
-import { ConfigProvider, DatePicker, theme } from 'antd';
+import { useMemo } from 'react';
+import { ConfigProvider, theme } from 'antd';
 import ptBR from 'antd/locale/pt_BR';
 import dayjs, { type Dayjs } from 'dayjs';
 import 'dayjs/locale/pt-br';
-import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import type { Metric } from '@/services/profiles/profiles.types';
 import { date, number } from '@/shared/format';
+import { AudienceFeedback } from '@/components/audience/comment-evidence';
+import { AudienceInsights } from '@/components/audience/audience-insights';
 import { timelinePoints } from './timeline-points';
+import { CommentWordCloud } from './comment-word-cloud';
+import { PublicationPerformanceList } from './publication-performance';
+import { GrowthComparison } from './growth-comparison';
+import { useAudienceData } from '@/components/audience/use-audience-data';
+import { CommentsChart } from './comments-chart';
+import { DashboardSkeleton } from './dashboard-skeleton';
+import { AnalysisPeriodPicker } from '@/components/filters/analysis-period-picker';
+import { useAnalysisFilters } from '@/components/filters/use-analysis-filters';
+import { PageHeaderFilters } from '@/components/layout/page-header-filters';
+import './dashboard-density.css';
 
-const defaultRange = (): [Dayjs, Dayjs] => [dayjs().startOf('day').subtract(1, 'day'), dayjs().startOf('day')];
-const presetDays = [1, 7, 30, 45];
 type TimelinePoint = ReturnType<typeof timelinePoints>[number];
 
-export function MetricsTimeline({ history }: { history: Metric[] }) {
-  const [range, setRange] = useState<[Dayjs, Dayjs]>(defaultRange);
-  const points = useMemo(() => timelinePoints(history, range[0].startOf('day'), range[1].startOf('day')),
+export const MetricsTimeline = ({ history, username, refreshKey, source = 'local' }: { history: Metric[]; username: string; refreshKey: number; source?: string }) => {
+  const { range, setRange } = useAnalysisFilters(30);
+  const { data, error } = useAudienceData(username, range[0].toISOString(), range[1].toISOString(), source);
+  const points = useMemo(() => timelinePoints(history, range[0], range[1]),
     [history, range]);
-  const onRange = (value: [Dayjs | null, Dayjs | null] | null) => {
-    setRange(value?.[0] && value?.[1] ? [value[0], value[1]] : defaultRange());
-  };
-  const presets = presetDays.map(days => ({
-    label: <span className="calendarPreset">{days} {days === 1 ? 'dia' : 'dias'}</span>,
-    value: [dayjs().startOf('day').subtract(days, 'day'), dayjs().startOf('day')] as [Dayjs, Dayjs],
-  }));
-  return <ConfigProvider locale={ptBR} theme={{ algorithm: theme.darkAlgorithm,
-    token: { colorPrimary: '#a892ff', colorBgContainer: '#1b1e2b', colorBorder: '#44485a', borderRadius: 5 } }}>
-    <div className="periodControls">
-      <DatePicker.RangePicker value={range} onChange={onRange} presets={presets} format="DD/MM/YYYY" allowClear
-        getPopupContainer={trigger => trigger.closest('.profileShell') as HTMLElement || document.body}
-        placeholder={['Data inicial', 'Data final']} /></div>
-    <FollowersChart points={points} range={range} />
+  const controls = <div className="card brand-filters profile-filters"><div className="periodControls"><span id="analysis-period-label" className="filter-period-label">Período de análise</span>
+    <AnalysisPeriodPicker value={range} onChange={setRange} labelledBy="analysis-period-label" /></div></div>;
+  return <ConfigProvider locale={ptBR} theme={{ algorithm: theme.defaultAlgorithm,
+    token: { colorBgContainer: '#ffffff', colorBorder: '#ececea', borderRadius: 8 } }}>
+    <div className="dashboard-density profile-metrics"><PageHeaderFilters>{controls}</PageHeaderFilters>
+    {error ? <div className="card" role="alert">{error}</div> : !data ? <DashboardSkeleton /> : <>
+      <AudienceInsights username={username} data={data} refreshKey={refreshKey}>
+        <div className="audience-dashboard profile-trend-charts"><FollowersChart points={points} range={range} history={history} /><CommentsChart comments={data.comments ?? []} analysis={data.analysis} range={range} /></div>
+      </AudienceInsights>
+      <div className="dashboard-context-grid"><AudienceFeedback data={data} /><CommentWordCloud comments={data.comments ?? []} height={220} /></div>
+      <PublicationPerformanceList username={username} from={range[0].toISOString()} to={range[1].toISOString()} />
+    </>}</div>
   </ConfigProvider>;
-}
+};
 
-function FollowersChart({ points, range }: { points: TimelinePoint[]; range: [Dayjs, Dayjs] }) {
+const FollowersChart = ({ points, range, history }: { points: TimelinePoint[]; range: [Dayjs, Dayjs]; history: Metric[] }) => {
   const measured = points.filter((point): point is TimelinePoint & { followers: number } =>
     point.followers !== null);
   const values = measured.map(point => point.followers);
@@ -45,38 +54,40 @@ function FollowersChart({ points, range }: { points: TimelinePoint[]; range: [Da
   const domain: [number, number] = [Math.max(0, minimum - padding), maximum + padding];
   const first = values[0];
   const latest = values.at(-1);
+  const growth = measured.length > 1 && measured[0].capturedAt !== measured.at(-1)?.capturedAt ? latest! - first : null;
   const days = range[1].startOf('day').diff(range[0].startOf('day'), 'day');
   const ticks = Array.from({ length: days + 1 }, (_, index) => index)
-    .map(index => range[0].startOf('day').add(index, 'day').hour(12).valueOf());
+    .map(index => range[0].startOf('day').add(index, 'day').hour(12).valueOf())
+    .filter(time => time >= range[0].valueOf() && time <= range[1].valueOf());
 
 
   return <section className="card chartCard followersChart" aria-label="Evolução de seguidores">
-    <div className="followersChartSeries"><span aria-hidden="true" />Seguidores</div>
+    <div className="chart-heading"><div className="followersChartSeries"><span aria-hidden="true" />Crescimento de seguidores</div><strong>{growth === null ? '—' : `${growth > 0 ? '+' : ''}${number(growth)}`}<span className="growth-current-unit">seguidores no período</span></strong></div>
+    <GrowthComparison history={history} range={range} />
     {measured.length > 0 ? <><div className="chartArea" role="img"
       aria-label={`Seguidores: ${number(first)} no início das coletas e ${number(latest)} na última coleta do período.`}>
       <ResponsiveContainer width="100%" height="100%">
-        <LineChart data={points} margin={{ top: 12, right: 8, left: 0, bottom: 0 }}>
-          <CartesianGrid stroke="#34394a" strokeOpacity={0.75} vertical={true} strokeDasharray="3 5" />
-          <XAxis dataKey="time" type="number" domain={[range[0].startOf('day').valueOf(),
-            range[1].endOf('day').valueOf()]} ticks={ticks} minTickGap={20}
-            tickFormatter={value => dayjs(Number(value)).format('DD/MM')}
-            stroke="#a4aabb" tickLine={false} axisLine={false} tick={{ fontSize: 12 }} />
+        <AreaChart data={points} margin={{ top: 12, right: 8, left: 0, bottom: 0 }}>
+          <CartesianGrid stroke="#ececea" strokeOpacity={0.75} vertical={true} strokeDasharray="3 5" />
+          <XAxis dataKey="time" type="number" domain={[range[0].valueOf(), range[1].valueOf()]} ticks={days > 1 ? ticks : undefined} minTickGap={20}
+            tickFormatter={value => dayjs(Number(value)).tz('America/Sao_Paulo').format(days > 1 ? 'DD/MM' : 'HH:mm')}
+            stroke="#72736e" tickLine={false} axisLine={false} tick={{ fontSize: 10 }} />
           <YAxis domain={domain} allowDecimals={false} tickFormatter={value => number(value)}
-            tickCount={3} width={76} stroke="#a4aabb" tickLine={false} axisLine={false}
-            tick={{ fontSize: 12 }} />
+            tickCount={3} width={76} stroke="#72736e" tickLine={false} axisLine={false}
+            tick={{ fontSize: 10 }} />
           <Tooltip labelFormatter={value => {
             const point = points.find(item => item.time === Number(value));
-            return point?.capturedAt ? date(point.capturedAt) : dayjs(Number(value)).format('DD/MM/YYYY');
+            return point?.capturedAt ? date(point.capturedAt) : dayjs(Number(value)).tz('America/Sao_Paulo').format('DD/MM/YYYY');
           }} formatter={value => [number(Number(value)), 'Seguidores']}
-            cursor={{ stroke: '#a892ff', strokeOpacity: .35, strokeDasharray: '4 4' }}
-            contentStyle={{ background: '#1b1e2b', border: '1px solid #44485a', borderRadius: 5 }} />
-          <Line type="monotone" dataKey="followers" stroke="#a892ff" strokeWidth={1.5} connectNulls={false}
-            dot={{ r: 3, fill: '#1b1e2b', stroke: '#a892ff', strokeWidth: 1.5 }}
-            activeDot={{ r: 5, fill: '#1b1e2b', stroke: '#a892ff', strokeWidth: 2 }}
-            isAnimationActive={true} animationDuration={1200} animationEasing="ease-out" />
-        </LineChart>
+            cursor={{ stroke: 'var(--accent)', strokeOpacity: .35, strokeDasharray: '4 4' }}
+            contentStyle={{ background: '#ffffff', border: '1px solid #ececea', borderRadius: 8 }} />
+          <Area fill="var(--accent)" fillOpacity={0.10} type="monotone" dataKey="followers" stroke="var(--accent)" strokeWidth={1.5} connectNulls={false}
+            dot={false}
+            activeDot={false}
+            isAnimationActive={true} animationDuration={300} animationEasing="ease-out" />
+        </AreaChart>
       </ResponsiveContainer>
     </div></>
       : <p className="empty">Nenhuma coleta de seguidores neste período.</p>}
   </section>;
-}
+};

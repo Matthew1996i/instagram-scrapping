@@ -1,0 +1,16 @@
+/* All form controls use a border-only focus state, including nested themes. */
+html :is(input, textarea, select):is(:focus, :focus-visible),
+html :is(.ant-input-affix-wrapper, .ant-input-number, .ant-picker, .ant-select):focus-within,
+html :is(.ant-input-affix-wrapper-focused, .ant-input-number-focused, .ant-picker-focused),
+html .ant-select-focused .ant-select-selector {
+  outline: none !important;
+  box-shadow: none !important;
+}
+html :is(input, textarea, select):focus:not([aria-invalid="true"]):not([class*="status-error"]),
+html :is(.ant-input-affix-wrapper, .ant-input-number, .ant-picker, .ant-select):focus-within:not([class*="status-error"]) {
+  border-color: var(--accent);
+}
+.auth-form input[aria-invalid="true"] { border-color: var(--negative); }
+.auth-label-row a, .auth-footer a { color: var(--primary); }
+.auth-label-row a:hover, .auth-footer a:hover { color: var(--primary-hover); text-decoration: underline; }
+.home-topbar-heading h1, .auth-form-content h1 { color: #111d31; }
