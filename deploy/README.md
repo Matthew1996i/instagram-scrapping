@@ -2,7 +2,7 @@
 
 A stack de produção usa `compose.vps.yaml` e reutiliza Grafana e Prometheus da rede externa `dokploy-network`. SMS não faz parte da implantação.
 
-- Projeto Dokploy: `instagram scraping`, ambiente `production`.
+- Projeto Dokploy: `Lince`, ambiente `production`.
 - Stack: `Lince`, nome Compose persistente `instagram-production`.
 - Código e configuração: `/opt/instagram-api`.
 - Banco: volume `instagram-production_mongo_data`.
