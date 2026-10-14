@@ -3,7 +3,7 @@
 A stack de produção usa `compose.vps.yaml` e reutiliza Grafana e Prometheus da rede externa `dokploy-network`. SMS não faz parte da implantação.
 
 - Projeto Dokploy: `instagram scraping`, ambiente `production`.
-- Stack: `Instagram Metrics`, nome Compose `instagram-production`.
+- Stack: `Lince`, nome Compose persistente `instagram-production`.
 - Código e configuração: `/opt/instagram-api`.
 - Banco: volume `instagram-production_mongo_data`.
 - Redis pode reconstruir as filas a partir dos trabalhos persistidos no MongoDB.
@@ -40,7 +40,7 @@ autenticação do painel; o frontend usa URLs relativas em produção.
 
 ## Produção ativa
 
-- Frontend: https://instametrics.stellavia.com.br
+- Frontend: https://lince.stellavia.com.br
 - Grafana: https://grafana.stellavia.com.br/d/instagram-api
 - Dokploy: https://dokploy.stellavia.com.br/dashboard/projects
 - O frontend exige autenticação HTTP Basic no Traefik. Credenciais ficam em `/opt/instagram-api/frontend-access.json` (modo `600`); uma cópia local está em `data/frontend-access.json`, ignorada pelo Git.

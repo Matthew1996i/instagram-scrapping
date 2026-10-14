@@ -40,11 +40,11 @@ with backup.open('wb') as output:
                    stdout=output, stderr=subprocess.DEVNULL, check=True)
 backup.chmod(0o600)
 query('update compose set "composeFile"=' + literal(config) + ', env=' + literal(env) +
-      ', "composeStatus"=\'done\' where "composeId"=' + literal(record['composeId']))
+      ', name=\'Lince\', "composeStatus"=\'done\' where "composeId"=' + literal(record['composeId']))
 code = pathlib.Path('/etc/dokploy/compose') / record['appName'] / 'code'
 code.mkdir(parents=True, exist_ok=True)
 for filename, content in [('docker-compose.yml', config), ('.env', env)]:
     destination = code / filename
     destination.write_text(content)
     destination.chmod(0o600)
-print('Existing Dokploy stack updated; domain and access middleware preserved.')
+print('Lince stack updated; persistent appName and access middleware preserved.')
