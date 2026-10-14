@@ -1,4 +1,4 @@
-import { AppShell } from '@/components/layout/app-shell';
+import { PageFrame as AppShell } from '@/components/layout/page-frame';
 import { WorkspacesManager } from '@/components/workspaces/workspaces-manager';
 import { workspaceRequest } from '@/services/workspaces/workspaces.service';
 import type { AuthContext, WorkspaceListItem } from '@/services/workspaces/workspaces.types';

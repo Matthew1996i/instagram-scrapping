@@ -1,4 +1,4 @@
-import { AppShell } from '@/components/layout/app-shell';
+import { PageFrame as AppShell } from '@/components/layout/page-frame';
 import { notFound } from 'next/navigation';
 import { MetricsTimeline } from '@/components/metrics/metrics-timeline';
 import { OpenInstagramProfile } from '@/components/profiles/open-instagram-profile';

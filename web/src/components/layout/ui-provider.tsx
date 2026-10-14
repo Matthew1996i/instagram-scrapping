@@ -1,9 +1,10 @@
 'use client';
 import ptBR from 'antd/locale/pt_BR';
 import { App, ConfigProvider } from 'antd';
-export function UiProvider({ children }: { children: React.ReactNode }) {
+export const UiProvider = ({ children }: { children: React.ReactNode }) => {
   return <ConfigProvider locale={ptBR} theme={{ token: {
     fontSize: 12,
+    colorLink: '#245ae8', colorLinkHover: '#1d4cc9', colorLinkActive: '#173fae', colorInfo: '#245ae8',
     colorPrimary: '#245ae8', colorPrimaryHover: '#1d4cc9', colorPrimaryActive: '#173fae',
     colorPrimaryBg: '#edf2ff', colorPrimaryBgHover: '#dfe8ff',
     controlItemBgActive: '#edf2ff', controlItemBgActiveHover: '#dfe8ff', controlItemBgHover: '#f5f6f7',
@@ -13,6 +14,8 @@ export function UiProvider({ children }: { children: React.ReactNode }) {
     controlOutline: 'transparent', controlOutlineWidth: 0,
     boxShadowSecondary: '0 4px 16px rgba(17,18,16,0.08)',
   }, components: {
+    Tabs: { itemSelectedColor: '#245ae8', itemHoverColor: '#1d4cc9', itemActiveColor: '#173fae', inkBarColor: '#245ae8' },
+    Pagination: { itemActiveColor: '#245ae8', itemActiveColorHover: '#1d4cc9' },
     Input: { activeBorderColor: '#245ae8', hoverBorderColor: '#a2aaa0', activeShadow: 'none', errorActiveShadow: 'none', warningActiveShadow: 'none' },
     InputNumber: { activeBorderColor: '#245ae8', activeShadow: 'none' },
     Select: { activeBorderColor: '#245ae8', hoverBorderColor: '#a2aaa0', activeOutlineColor: 'transparent', optionSelectedBg: '#edf2ff', optionSelectedColor: '#245ae8', optionActiveBg: '#f5f6f7', optionSelectedFontWeight: 500 },

@@ -1,5 +1,5 @@
 'use client';
-import { AppShell } from '@/components/layout/app-shell';
+import { PageFrame as AppShell } from '@/components/layout/page-frame';
 import { BrandSkeleton } from '@/components/brand/brand-skeleton';
 import { BrandFilters } from '@/components/brand/brand-filters';
 import { PageHeaderFilters } from '@/components/layout/page-header-filters';

@@ -1,4 +1,4 @@
-import { AppShell } from '@/components/layout/app-shell';
+import { PageFrame as AppShell } from '@/components/layout/page-frame';
 import { DashboardSkeleton } from '@/components/metrics/dashboard-skeleton';
 import { PageHeaderFilters } from '@/components/layout/page-header-filters';
 export default function ProfileLoading() {

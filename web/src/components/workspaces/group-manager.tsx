@@ -4,11 +4,12 @@ import { WorkspaceTable } from './workspace-table';
 import { TableToolbar } from '@/components/layout/table-toolbar';
 import { Plus, Pencil, Trash2 } from 'lucide-react';
 import { TableAction } from '@/components/table/table-action';
+import { ConfirmTableAction } from '@/components/table/confirm-table-action';
 import { useState } from 'react';
-import { Button, Input, Modal, Popconfirm, Select } from 'antd';
+import { Button, Input, Modal, Select } from 'antd';
 import { canConfigure, type Group, type Management } from '@/services/workspaces/workspaces.types';
 import { ScopeFields } from './scope-fields';
-export function GroupManager({ data, names, save, busy }: { data: Management; names: string[]; busy: boolean; save: (resource: string, method: string, id: string | undefined, input: unknown) => Promise<boolean> }) {
+export const GroupManager = ({ data, names, save, busy }: { data: Management; names: string[]; busy: boolean; save: (resource: string, method: string, id: string | undefined, input: unknown) => Promise<boolean> }) => {
   const [item, setItem] = useState<Group>();
   const [search, setSearch] = useState(''), [filter, setFilter] = useState('all');
   const filtered = !!search.trim() || filter !== 'all';
@@ -18,10 +19,10 @@ export function GroupManager({ data, names, save, busy }: { data: Management; na
     <WorkspaceTable resetKey={`${search}:${filter}`} emptyText={<TableEmptyState filtered={filtered} title={filtered ? 'Nenhum resultado encontrado' : 'Nenhum grupo criado'} description={filtered ? 'Tente outro termo ou limpe os filtros para ver todos os registros.' : 'Organize as pessoas da equipe em grupos e associe os acessos quando precisar.'} actionLabel={filtered ? 'Limpar filtros' : 'Criar grupo'} onAction={filtered ? () => { setSearch(''); setFilter('all'); } : canConfigure(data.workspace, 'write', 'groups') ? openCreate : undefined} />} rowKey="_id" rows={rows} columns={[{ title: 'Grupo', dataIndex: 'name', width: 220 },
       { title: 'Perfis de acesso', render: (_, group: Group) => data.roles.filter(r => group.roleIds.includes(r._id)).map(r => r.name).join(', ') || 'Sem permissões' },
       { title: 'Perfis de Instagram', render: (_, group: Group) => group.profiles === null ? 'Todos' : group.profiles.map(p => `@${p}`).join(', ') || 'Nenhum' },
-      { title: 'Ações', render: (_, group: Group) => <div className="workspace-row-actions">{canConfigure(data.workspace, 'update', 'groups') && <TableAction label="Editar grupo" icon={<Pencil size={15} />} onClick={() => setItem({ ...group })} />}{canConfigure(data.workspace, 'delete', 'groups') && <Popconfirm title="Excluir grupo? Seus membros perderão as permissões deste grupo." onConfirm={() => save('groups', 'DELETE', group._id, {})}><TableAction label="Excluir grupo" icon={<Trash2 size={15} />} danger /></Popconfirm>}</div> }]} /></div>
+      { title: 'Ações', render: (_, group: Group) => <div className="workspace-row-actions">{canConfigure(data.workspace, 'update', 'groups') && <TableAction label="Editar grupo" icon={<Pencil size={15} />} onClick={() => setItem({ ...group })} />}{canConfigure(data.workspace, 'delete', 'groups') && <ConfirmTableAction label="Excluir grupo" title="Excluir este grupo?" description="Seus membros perderão as permissões concedidas por este grupo." icon={<Trash2 size={15} />} onConfirm={() => save('groups', 'DELETE', group._id, {})} />}</div> }]} /></div>
     <Modal okText="Salvar" cancelText="Cancelar" open={!!item} title="Configurar grupo" onCancel={() => setItem(undefined)} confirmLoading={busy} onOk={async () => { if (item && await save('groups', item._id ? 'PUT' : 'POST', item._id || undefined, item)) setItem(undefined); }}>
       {item && <div className="workspace-editor"><label>Nome<Input value={item.name} maxLength={100} onChange={e => setItem({ ...item, name: e.target.value })} /></label>
         <label>Perfis de acesso<Select mode="multiple" value={item.roleIds} onChange={roleIds => setItem({ ...item, roleIds })} options={data.roles.map(r => ({ value: r._id, label: r.name }))} /></label>
         <ScopeFields names={names} value={item.profiles} onChange={profiles => setItem({ ...item, profiles })} /></div>}
     </Modal></>;
-}
+};

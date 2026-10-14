@@ -1,4 +1,4 @@
-import { AppShell } from '@/components/layout/app-shell';
+import { PageFrame as AppShell } from '@/components/layout/page-frame';
 import { ProfilesTable } from '@/components/profiles/profiles-table';
 import { listProfiles } from '@/services/profiles/profiles.service';
 

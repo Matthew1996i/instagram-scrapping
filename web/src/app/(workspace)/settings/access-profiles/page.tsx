@@ -1,4 +1,4 @@
-import { AppShell } from '@/components/layout/app-shell';
+import { PageFrame as AppShell } from '@/components/layout/page-frame';
 import { WorkspaceManager } from '@/components/workspaces/workspace-manager';
 import { management } from '@/services/workspaces/workspaces.service';
 import { listProfiles } from '@/services/profiles/profiles.service';

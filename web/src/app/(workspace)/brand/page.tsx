@@ -1,4 +1,4 @@
-import { AppShell } from '@/components/layout/app-shell';
+import { PageFrame as AppShell } from '@/components/layout/page-frame';
 import { BrandDashboard } from '@/components/brand/brand-dashboard';
 import { getBrand } from '@/services/brand/brand.service';
 import { listProfiles } from '@/services/profiles/profiles.service';
