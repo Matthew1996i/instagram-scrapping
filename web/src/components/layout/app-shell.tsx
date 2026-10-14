@@ -27,14 +27,14 @@ export const AppShell = ({ children }: { children: React.ReactNode }) => {
       <nav>
         <section className="sidebar-category" aria-label="Monitoramento">
           <div className="sidebar-section-label">Monitoramento</div>
-          <Tooltip title="Seus perfis" placement="right"><Link href="/" className={`home-navigation${pathname === '/' ? ' active' : ''}`} aria-current={pathname === '/' ? 'page' : undefined} title="Seus perfis"><UsersRound size={16} strokeWidth={1.7} /><span>Seus perfis</span></Link></Tooltip>
-          <Tooltip title="Minha marca" placement="right"><Link href="/brand" className={`home-navigation${pathname === '/brand' ? ' active' : ''}`} aria-current={pathname === '/brand' ? 'page' : undefined} title="Minha marca"><ChartNoAxesCombined size={16} strokeWidth={1.7} /><span>Minha marca</span></Link></Tooltip>
+          <Tooltip title="Seus perfis" placement="right"><Link href="/" className={`home-navigation${pathname === '/' ? ' active' : ''}`} aria-current={pathname === '/' ? 'page' : undefined} aria-label="Seus perfis"><UsersRound size={16} strokeWidth={1.7} /><span>Seus perfis</span></Link></Tooltip>
+          <Tooltip title="Minha marca" placement="right"><Link href="/brand" className={`home-navigation${pathname === '/brand' ? ' active' : ''}`} aria-current={pathname === '/brand' ? 'page' : undefined} aria-label="Minha marca"><ChartNoAxesCombined size={16} strokeWidth={1.7} /><span>Minha marca</span></Link></Tooltip>
         </section>
         {canManage(context?.workspace) && <section className="sidebar-category" aria-label="Administração">
           <div className="sidebar-section-label">Administração</div>
           {([
             ['/settings/groups', 'Grupos', UsersRound], ['/settings/access-profiles', 'Perfis de acesso', ShieldCheck], ['/settings/users', 'Usuários e convites', UserPlus],
-          ] as const).filter(([href]) => canConfigure(context?.workspace, 'read', href.endsWith('/groups') ? 'groups' : href.endsWith('/users') ? 'users' : 'access-profiles')).map(([href, label, Icon]) => <Tooltip key={href} title={label} placement="right"><Link href={href} className={`home-navigation${pathname === href ? ' active' : ''}`} aria-current={pathname === href ? 'page' : undefined} title={label}><Icon size={16} strokeWidth={1.7} /><span>{label}</span></Link></Tooltip>)}
+          ] as const).filter(([href]) => canConfigure(context?.workspace, 'read', href.endsWith('/groups') ? 'groups' : href.endsWith('/users') ? 'users' : 'access-profiles')).map(([href, label, Icon]) => <Tooltip key={href} title={label} placement="right"><Link href={href} className={`home-navigation${pathname === href ? ' active' : ''}`} aria-current={pathname === href ? 'page' : undefined} aria-label={label}><Icon size={16} strokeWidth={1.7} /><span>{label}</span></Link></Tooltip>)}
         </section>}
       </nav>
       <AccountFooter />

@@ -20,5 +20,5 @@ export const AccountHeader = () => {
     { type: 'divider' }, { key: 'profile', icon: <UserRound size={14} />, label: 'Meu perfil', onClick: () => setOpened(true) },
     { key: 'logout', icon: <LogOut size={14} />, label: 'Sair da conta', disabled: busy, onClick: () => void leave() },
   ] }}><button className="header-account-trigger" aria-label="Menu da minha conta"><span className="header-account-copy"><strong>{user?.name || 'Minha conta'}</strong><small>Ver perfil</small></span><Avatar size={30} src={user?.avatarUrl}>{initials}</Avatar></button></Dropdown>
-    <Drawer title="Meu perfil" open={opened} onClose={() => setOpened(false)} width={360}><dl className="account-details"><dt>Nome</dt><dd>{user?.name}</dd><dt>E-mail</dt><dd>{user?.email}</dd><dt>Workspace atual</dt><dd>{context?.workspace.name}</dd></dl></Drawer></>;
+    <Drawer title="Meu perfil" open={opened} onClose={() => setOpened(false)} size={360}><dl className="account-details"><dt>Nome</dt><dd>{user?.name}</dd><dt>E-mail</dt><dd>{user?.email}</dd><dt>Workspace atual</dt><dd>{context?.workspace.name}</dd></dl></Drawer></>;
 };
