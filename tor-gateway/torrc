@@ -6,3 +6,4 @@ CookieAuthentication 1
 DataDirectory /state/tor
 CookieAuthFile /state/tor/control_auth_cookie
 Log notice stdout
+SafeLogging 1

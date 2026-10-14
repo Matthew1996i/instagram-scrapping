@@ -1,7 +1,10 @@
 # Combine with compose.vps.yaml and compose.tor.yaml.
 services:
   tor-gateway:
+    build: ${DEPLOY_ROOT:-.}/tor-gateway
     user: "1001:1001"
+    volumes:
+      - ${DEPLOY_ROOT:-.}/data/tor:/state
   instagram-scraper:
     environment:
       TOR_ENABLED: "true"

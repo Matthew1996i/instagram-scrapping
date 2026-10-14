@@ -1,0 +1,13 @@
+# Combine with compose.yaml and compose.tor.yaml for local Docker operation.
+services:
+  instagram-scraper:
+    environment:
+      TOR_ENABLED: "true"
+      TOR_MODE: fallback
+      TOR_LOGIN_INDEX: ""
+      TOR_PROXY_URL: http://tor-gateway:9080
+      TOR_CONTROL_URL: http://tor-gateway:9081
+      TOR_TOKEN_FILE: /app/data/tor/gateway.token
+    depends_on:
+      tor-gateway:
+        condition: service_healthy
