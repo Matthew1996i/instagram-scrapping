@@ -3,6 +3,7 @@ import { ReadDatabaseService } from './read-database.service';
 import { validateShortcode, validateUsername } from './config';
 import { hasPermission, legacyProfileAccessFilter, visibleProfileUsernames, workspaceFilter, type Permission, type WorkspaceAccess } from './workspace-access';
 import { readOnlyMode } from './read-only-mode';
+import { resolveRegisteredProfileUsername } from './profile-identity';
 
 export type IdentityRequest = {
   identity: { id: string; email: string; name: string; workspace: WorkspaceAccess };
@@ -64,7 +65,8 @@ export class IdentityGuard implements CanActivate {
     if (route === '/registered-profiles') {
       if (request.method === 'POST' && typeof request.body?.username === 'string') {
         const username = validateUsername(request.body.username.trim().replace(/^@/, '').toLowerCase());
-        if (!hasPermission(workspace, request.body.enabled === false ? 'profiles:update' : 'profiles:create', username)) throw new ForbiddenException('Sem permissão para cadastrar ou alterar perfis.');
+        const canonical = request.body.enabled === false ? username : await resolveRegisteredProfileUsername(this.database, username);
+        if (!hasPermission(workspace, request.body.enabled === false ? 'profiles:update' : 'profiles:create', canonical)) throw new ForbiddenException('Sem permissão para cadastrar ou alterar perfis.');
         if (request.body.enabled === false && !await this.registrations().findOne({ username, ...workspaceFilter(workspace) } as never))
           throw new NotFoundException('Registered profile not found');
       }
@@ -83,15 +85,22 @@ export class IdentityGuard implements CanActivate {
       return;
     }
     if (route.startsWith('/brand')) {
-      if (request.method !== 'GET' && !workspace.grants.some(grant => grant.permissions.includes('brand:manage') && grant.profiles === null))
-        throw new ForbiddenException('Sem permissão para configurar a marca.');
+      if (request.method === 'GET' && !workspace.grants.some(grant => grant.profiles === null &&
+        (grant.permissions.includes('brand:view') || grant.permissions.includes('brand:manage'))))
+        throw new ForbiddenException('Sem permissão para consultar Minha marca.');
+      if (request.method !== 'GET') {
+        const action = request.method === 'DELETE' ? 'delete' : route.endsWith('/activate') ? 'select' : request.method === 'POST' ? 'create' : 'update';
+        if (!workspace.grants.some(grant => grant.profiles === null &&
+          (grant.permissions.includes(`brand:${action}`) || action !== 'delete' && grant.permissions.includes('brand:manage'))))
+          throw new ForbiddenException('Sem permissão para esta ação nas configurações da marca.');
+      }
       return;
     }
     if (route === '/settings/jev') {
-      if (request.method !== 'GET') throw new ForbiddenException('Provider configuration is managed by the operator');
-      return;
+      throw new ForbiddenException('Provider configuration is managed by the operator');
     }
-    if (route === '/monitors/accounts' || route === '/collections' || route === '/jobs') return;
+    if (route === '/monitors/accounts' || route === '/collections' || route === '/jobs')
+      throw new ForbiddenException('Operational resources are unavailable for workspace accounts');
     if (route.startsWith('/monitors/accounts/')) {
       for (const id of [request.params.id, request.params.otherId].filter(Boolean)) {
         const monitor = await this.database.collection('monitors').findOne({ id, kind: 'profile' });

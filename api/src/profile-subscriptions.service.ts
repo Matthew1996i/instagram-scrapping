@@ -11,6 +11,7 @@ import type { RegisteredProfileRecord, ProfileSubscriptionRecord } from './mongo
 import { readOnlyMode } from './read-only-mode';
 import { logger } from './logging';
 import { assertWorkspaceAvailable } from './deleted-workspace-fence';
+import { resolveRegisteredProfileUsername } from './profile-identity';
 
 type Row = Document & { _id: string };
 @Injectable()
@@ -41,7 +42,8 @@ export class ProfileSubscriptionsService implements OnApplicationBootstrap, OnAp
     });
   }
   async enable(identity: IdentityRequest['identity'], username: string) {
-    const workspace = identity.workspace;
+    const workspace = identity.workspace, requested = username;
+    username = await resolveRegisteredProfileUsername(this.db, requested);
     await this.mutate(username, async revision => {
       await assertWorkspaceAvailable(this.db, workspace.id);
       const at = new Date().toISOString();
@@ -57,6 +59,8 @@ export class ProfileSubscriptionsService implements OnApplicationBootstrap, OnAp
       }
       await assertWorkspaceAvailable(this.db, workspace.id);
     });
+    if (requested !== username && await this.links.findOne({ _id: this.id(workspace, requested), deleted_at: { $exists: false } }, { projection: { _id: 1 }, maxTimeMS: 5000 }))
+      await this.stop(workspace, requested, true);
     const link = await this.links.findOne({ _id: this.id(workspace, username) }, { maxTimeMS: 5000 });
     const global = await this.db.collection<Row>('registered_profiles').findOne({ _id: `instagram:${username}` }, { maxTimeMS: 5000 });
     return profileRegistrationView(global as RegisteredProfileRecord, link as ProfileSubscriptionRecord);

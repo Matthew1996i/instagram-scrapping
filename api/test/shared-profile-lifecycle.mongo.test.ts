@@ -102,6 +102,31 @@ test('shared profile lifecycle against isolated Mongo database', { skip: !uri, t
     assert.equal(await collection(db, 'profile_lifecycle_locks').countDocuments({ _id: 'alice' }), 0);
   });
 
+  await context.test('corrected aliases reuse mapped history and retire an existing empty duplicate', async () => {
+    const value = fixture(db), canonical = 'mapped.original', alias = 'mappedcurrent';
+    await value.enable('alias-first', canonical);
+    await value.controller.correctUsername(request('alias-first'), canonical, { username: alias }, process.env.API_KEY);
+    await collection(db, 'registered_profiles').updateOne({ _id: `instagram:${canonical}` },
+      { $set: { initial_mapping_state: 'complete', initial_mapping_completed_at: '2026-01-01T00:00:00.000Z' } });
+    const snapshot = { _id: canonical, username: canonical, instagramId: 'existing-account', counts: { followers: 1234 } };
+    await collection(db, 'profiles').insertOne(snapshot);
+    const added = await value.enable('alias-second', alias);
+    assert.equal(added.username, canonical);
+    assert.equal(added.initial_mapping_state, 'complete');
+    assert.equal(await collection(db, 'registered_profiles').countDocuments({ _id: `instagram:${alias}` }), 0);
+    assert.equal(value.events.filter(event => event.type === 'profile_added').length, 1);
+    await collection(db, 'registered_profiles').insertOne({ _id: `instagram:${alias}`, username: alias, source: 'instagram', enabled: true });
+    await collection(db, 'profile_subscriptions').insertOne({ _id: `alias-third:instagram:${alias}`, workspace_id: 'alias-third',
+      username: alias, source: 'instagram', enabled: true, owner_id: 'owner-alias-third' });
+    const repaired = await value.enable('alias-third', alias);
+    assert.equal(repaired.username, canonical);
+    assert.equal((await collection(db, 'registered_profiles').findOne({ _id: `instagram:${alias}` }))?.enabled, false);
+    assert.ok((await collection(db, 'profile_subscriptions').findOne({ _id: `alias-third:instagram:${alias}` }))?.deleted_at);
+    assert.equal(await collection(db, 'profile_subscriptions').countDocuments({ username: canonical, enabled: true }), 3);
+    assert.deepEqual(await collection(db, 'profiles').findOne({ _id: canonical }), snapshot);
+    assert.equal(value.events.filter(event => event.type === 'profile_added').length, 1);
+  });
+
   await context.test('extra subscribers leave completed and running mapping state and jobs untouched', async () => {
     for (const state of ['complete', 'running']) {
       const username = `mapping_${state}`, { enable, events } = fixture(db);

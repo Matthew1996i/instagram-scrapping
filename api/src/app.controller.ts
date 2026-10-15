@@ -173,11 +173,11 @@ export class AppController {
   }
   @Get('registered-profiles/:username/publications/performance')
   async publicationPerformance(@Param('username') raw: string, @Headers('x-api-key') key?: string,
-    @Query('from') from?: string, @Query('to') to?: string) {
+    @Query('from') from?: string, @Query('to') to?: string, @Query('allTime') allTime?: string) {
     this.authorize(key);
-    const username = validateUsername(raw), range = audienceRange(from, to);
+    const username = validateUsername(raw), range = allTime === 'true' ? { from: new Date(0), to: new Date() } : audienceRange(from, to);
     if (!await this.database.models.registrations.exists({ _id: `instagram:${username}` })) throw new NotFoundException('Registered profile not found');
-    return publicationPerformance(this.database, username, range);
+    return publicationPerformance(this.database, username, range, allTime === 'true');
   }
   @Get('registered-profiles/:username/publications')
   registeredProfilePosts(@Param('username') username: string, @Headers('x-api-key') key?: string,

@@ -1,4 +1,4 @@
-export type Permission = 'profiles:view' | 'profiles:create' | 'profiles:update' | 'profiles:delete' | 'analysis:run' | 'brand:manage' | `configuration:${'groups' | 'access-profiles' | 'users' | 'workspace'}:${'read' | 'write' | 'update' | 'delete'}`;
+export type Permission = 'profiles:view' | 'profiles:create' | 'profiles:update' | 'profiles:delete' | 'analysis:run' | `brand:${'view' | 'create' | 'update' | 'select' | 'delete' | 'manage'}` | `configuration:${'groups' | 'access-profiles' | 'users' | 'workspace'}:${'read' | 'write' | 'update' | 'delete'}`;
 export type WorkspaceAccess = { id: string; name: string; ownerId: string; grants: Array<{ permissions: Permission[]; profiles: string[] | null }> };
 export function hasPermission(access: WorkspaceAccess, permission: Permission, username?: string) {
   return access.grants.some(grant => grant.permissions.includes(permission) &&

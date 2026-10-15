@@ -54,6 +54,10 @@ export function identityHandler(service: IdentityService, health: () => Promise<
         result = path === '/auth/register' ? await service.register(body) : path === '/auth/login' ? await service.login(body)
           : path === '/auth/forgot-password' ? await service.forgotPassword(body) : await service.resetPassword(body);
         response.statusCode = path === '/auth/register' ? 201 : 200;
+      } else if (request.method === 'PATCH' && path === '/auth/me') {
+        const user = await service.authenticate(request.headers.authorization);
+        await service.limit(`profile-update:${user.id}`, undefined, 10);
+        result = await service.updateProfile(request.headers.authorization, await jsonBody(request));
       } else if (request.method === 'GET' && path === '/auth/me') {
         const user = await service.authenticate(request.headers.authorization);
         const selected = request.headers['x-workspace-id'];

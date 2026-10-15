@@ -1,5 +1,5 @@
 import { MongoServerError, type Db } from 'mongodb';
-import type { IdentityStore, Session, User } from './identity';
+import type { IdentityStore, Session, User, UserProfileUpdate } from './identity';
 export class MongoIdentityStore implements IdentityStore {
   constructor(private readonly database: Db) {}
   async initialize() {
@@ -14,6 +14,12 @@ export class MongoIdentityStore implements IdentityStore {
   }
   userByEmail(email: string) { return this.database.collection<User>('users').findOne({ email }); }
   userById(_id: string) { return this.database.collection<User>('users').findOne({ _id }); }
+  async updateUser(id: string, updates: UserProfileUpdate, credentialVersion: number) {
+    const filter = { _id: id, ...(credentialVersion === 0 ? { $or: [{ credentialVersion: 0 }, { credentialVersion: { $exists: false } }] } : { credentialVersion }) };
+    const result = await this.database.collection<User>('users').updateOne(filter, { $set: updates,
+      ...(updates.passwordHash ? { $inc: { credentialVersion: 1 }, $unset: { passwordReset: '' } } : {}) });
+    return result.matchedCount === 1;
+  }
   async createSession(session: Session) { await this.database.collection<Session>('sessions').insertOne(session); }
   session(_id: string) { return this.database.collection<Session>('sessions').findOne({ _id }); }
   async revoke(_id: string) { await this.database.collection<Session>('sessions').deleteOne({ _id }); }

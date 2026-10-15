@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { IdentityError, IdentityService, tokenDigest, type IdentityStore, type Session, type User } from '../src/identity';
+import { IdentityError, IdentityService, tokenDigest, type IdentityStore, type Session, type User, type UserProfileUpdate } from '../src/identity';
 
 class MemoryStore implements IdentityStore {
   users = new Map<string, User>(); sessions = new Map<string, Session>(); limits = new Map<string, number>();
@@ -8,6 +8,10 @@ class MemoryStore implements IdentityStore {
   async createUser(user: User) { if ([...this.users.values()].some(item => item.email === user.email)) return false; this.users.set(user._id, user); return true; }
   async userByEmail(email: string) { return [...this.users.values()].find(user => user.email === email) || null; }
   async userById(id: string) { return this.users.get(id) || null; }
+  async updateUser(id: string, updates: UserProfileUpdate, version: number) {
+    const user = this.users.get(id); if (!user || (user.credentialVersion || 0) !== version) return false;
+    Object.assign(user, updates); if (updates.passwordHash) { user.credentialVersion = version + 1; this.resets.delete(id); } return true;
+  }
   async createSession(session: Session) { this.sessions.set(session._id, session); }
   async session(id: string) { return this.sessions.get(id) || null; }
   async revoke(id: string) { this.sessions.delete(id); }
@@ -22,10 +26,18 @@ class MemoryStore implements IdentityStore {
 }
 const input = { name: 'Pessoa de teste', email: 'user@example.test', password: 'A-strong-test-password1' };
 const rejectsStatus = (status: number) => (error: unknown) => error instanceof IdentityError && error.status === status;
+test('account avatar persists across sessions and rejects arbitrary external images', async () => {
+  const service = new IdentityService(new MemoryStore()), session = await service.register(input);
+  await service.updateProfile(`Bearer ${session.token}`, { avatarUrl: '/avatars/lynx.webp' });
+  assert.equal((await service.login(input)).user.avatarUrl, '/avatars/lynx.webp');
+  await assert.rejects(service.updateProfile(`Bearer ${session.token}`, { avatarUrl: 'https://example.test/avatar.png' }), rejectsStatus(400));
+  assert.equal((await service.authenticate(`Bearer ${session.token}`)).avatarUrl, '/avatars/lynx.webp');
+});
 test('register/login normalize email, hash credentials, and never expose password hashes', async () => {
   const store = new MemoryStore(), service = new IdentityService(store);
   const session = await service.register({ ...input, email: ' USER@EXAMPLE.TEST ' });
   assert.equal(session.user.email, input.email);
+  assert.match(session.user.avatarUrl || '', /^\/avatars\/(lynx|owl|fox|robot|astronaut)\.webp$/);
   assert.equal('passwordHash' in session.user, false);
   const user = [...store.users.values()][0]; assert.notEqual(user.passwordHash, input.password);
   assert.equal(store.sessions.has(session.token), false); assert.ok(store.sessions.has(tokenDigest(session.token)));
@@ -83,4 +95,28 @@ test('simple passwords work in registration, login and password reset', async ()
   await service.resetPassword({ token, password: '123' });
   assert.equal((await service.login({ ...input, password: '123' })).user.id, session.user.id);
   await assert.rejects(service.login({ ...input, password: 'a' }), rejectsStatus(401));
+});
+
+test('profile updates preserve email, accept an optional phone and expose separate names', async () => {
+  const service = new IdentityService(new MemoryStore()), session = await service.register(input), header = `Bearer ${session.token}`;
+  const changed = await service.updateProfile(header, { firstName: 'Ana', lastName: 'Silva', phone: '+55 (11) 99999-9999' });
+  assert.equal(changed.user.name, 'Ana Silva'); assert.equal(changed.user.phone, '+55 (11) 99999-9999'); assert.equal(changed.user.email, input.email);
+  assert.equal((await service.updateProfile(header, { phone: '' })).user.phone, '');
+  await assert.rejects(service.updateProfile(header, { email: 'other@example.test' }), rejectsStatus(400));
+  await assert.rejects(service.updateProfile(header, { firstName: '' }), rejectsStatus(400));
+  assert.equal('passwordHash' in changed.user, false);
+});
+test('changing a password requires the current password and revokes prior sessions and recovery links', async () => {
+  const store = new MemoryStore(), service = new IdentityService(store, Date.now, async () => {}), session = await service.register(input);
+  const second = await service.login(input), header = `Bearer ${session.token}`;
+  await service.forgotPassword({ email: input.email });
+  await assert.rejects(service.updateProfile(header, { password: 'a' }), rejectsStatus(400));
+  await assert.rejects(service.updateProfile(header, { password: 'a', currentPassword: 'wrong' }), rejectsStatus(400));
+  const updated = await service.updateProfile(header, { password: 'a', currentPassword: input.password });
+  assert.ok('token' in updated);
+  await assert.rejects(service.authenticate(header), rejectsStatus(401));
+  await assert.rejects(service.authenticate(`Bearer ${second.token}`), rejectsStatus(401));
+  assert.equal((await service.authenticate(`Bearer ${'token' in updated ? updated.token : ''}`)).id, session.user.id);
+  assert.equal((await service.login({ ...input, password: 'a' })).user.id, session.user.id);
+  assert.equal(store.resets.size, 0);
 });

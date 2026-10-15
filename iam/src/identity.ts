@@ -1,11 +1,13 @@
-import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomInt, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
 
-export type User = { _id: string; email: string; name: string; passwordHash: string; createdAt: Date; credentialVersion?: number };
+export type User = { _id: string; email: string; name: string; passwordHash: string; createdAt: Date; credentialVersion?: number; firstName?: string; lastName?: string; phone?: string; avatarUrl?: string };
+export type UserProfileUpdate = Partial<Pick<User, 'name' | 'firstName' | 'lastName' | 'phone' | 'avatarUrl' | 'passwordHash'>>;
 export type Session = { _id: string; userId: string; expiresAt: Date; credentialVersion: number };
 export interface IdentityStore {
   createUser(user: User): Promise<boolean>;
   userByEmail(email: string): Promise<User | null>;
   userById(id: string): Promise<User | null>;
+  updateUser(id: string, updates: UserProfileUpdate, credentialVersion: number): Promise<boolean>;
   createSession(session: Session): Promise<void>;
   session(id: string): Promise<Session | null>;
   revoke(id: string): Promise<void>;
@@ -29,7 +31,9 @@ export async function verifyPassword(password: string, encoded: string) {
   return timingSafeEqual(await derive(password, salt), Buffer.from(hash, 'hex'));
 }
 export const tokenDigest = (token: string) => createHash('sha256').update(token).digest('hex');
-export const publicUser = (user: User) => ({ id: user._id, email: user.email, name: user.name });
+export const publicUser = (user: User) => ({ id: user._id, email: user.email, name: user.name,
+  firstName: user.firstName ?? user.name.trim().split(/\s+/)[0],
+  lastName: user.lastName ?? user.name.trim().split(/\s+/).slice(1).join(' '), phone: user.phone ?? '', avatarUrl: user.avatarUrl });
 export const sessionSeconds = 8 * 60 * 60;
 export class IdentityService {
   private readonly dummyHash = hashPassword(randomBytes(32).toString('hex'));
@@ -57,7 +61,8 @@ export class IdentityService {
   async register(body: unknown) {
     const { email, password, name } = this.credentials(body);
     if (typeof name !== 'string' || !name.trim() || name.trim().length > 100) throw new IdentityError(400, 'Informe seu nome (até 100 caracteres).');
-    const user: User = { _id: randomUUID(), email, name: name.trim(), passwordHash: await hashPassword(password), createdAt: new Date(this.now()) };
+    const avatar = ['lynx', 'owl', 'fox', 'robot', 'astronaut'][randomInt(5)];
+    const user: User = { _id: randomUUID(), email, name: name.trim(), passwordHash: await hashPassword(password), createdAt: new Date(this.now()), avatarUrl: `/avatars/${avatar}.webp` };
     if (!await this.store.createUser(user)) throw new IdentityError(409, 'Não foi possível criar a conta com esses dados.');
     return this.issue(user);
   }
@@ -77,6 +82,32 @@ export class IdentityService {
     const user = await this.store.userById(session.userId);
     if (!user || (user.credentialVersion || 0) !== session.credentialVersion) throw new IdentityError(401, 'Sessão inválida.');
     return publicUser(user);
+  }
+  async updateProfile(header: string | undefined, body: unknown) {
+    const authenticated = await this.authenticate(header), user = await this.store.userById(authenticated.id);
+    if (!user) throw new IdentityError(401, 'Sessão inválida.');
+    const input = body && typeof body === 'object' && !Array.isArray(body) ? body as Record<string, unknown> : {};
+    if (!Object.keys(input).length || Object.keys(input).some(key => !['firstName', 'lastName', 'phone', 'avatarUrl', 'password', 'currentPassword'].includes(key)))
+      throw new IdentityError(400, 'Informe apenas os dados de perfil que deseja atualizar.');
+    for (const key of ['firstName', 'lastName', 'phone']) if (input[key] !== undefined && typeof input[key] !== 'string')
+      throw new IdentityError(400, 'Dados de perfil inválidos.');
+    const firstName = String(input.firstName ?? authenticated.firstName).trim(), lastName = String(input.lastName ?? authenticated.lastName).trim();
+    const name = [firstName, lastName].filter(Boolean).join(' '), phone = String(input.phone ?? authenticated.phone).trim();
+    if (!firstName || name.length > 100) throw new IdentityError(400, 'Informe seu nome (até 100 caracteres).');
+    if (phone.length > 40) throw new IdentityError(400, 'O telefone deve ter até 40 caracteres.');
+    if (input.avatarUrl !== undefined && (typeof input.avatarUrl !== 'string' || !/^\/avatars\/(lynx|owl|fox|robot|astronaut)\.webp$/.test(input.avatarUrl)))
+      throw new IdentityError(400, 'Escolha um avatar disponível.');
+    const updates: UserProfileUpdate = { name, firstName, lastName, phone, ...(input.avatarUrl !== undefined ? { avatarUrl: input.avatarUrl as string } : {}) }, changingPassword = input.password !== undefined;
+    if (changingPassword) {
+      if (typeof input.password !== 'string' || !input.password.length) throw new IdentityError(400, 'Informe a nova senha.');
+      if (typeof input.currentPassword !== 'string' || !input.currentPassword.length) throw new IdentityError(400, 'Informe sua senha atual.');
+      if (!await verifyPassword(input.currentPassword, user.passwordHash)) throw new IdentityError(400, 'A senha atual está incorreta.');
+      updates.passwordHash = await hashPassword(input.password);
+    } else if (input.currentPassword !== undefined) throw new IdentityError(400, 'Informe a nova senha.');
+    if (!await this.store.updateUser(user._id, updates, user.credentialVersion || 0)) throw new IdentityError(409, 'Sua conta mudou. Atualize a página e tente novamente.');
+    const saved = await this.store.userById(user._id);
+    if (!saved) throw new IdentityError(401, 'Sessão inválida.');
+    return { message: 'Perfil atualizado.', ...(changingPassword ? await this.issue(saved) : { user: publicUser(saved) }) };
   }
   async logout(header?: string) { await this.store.revoke(tokenDigest(this.token(header))); }
   async forgotPassword(body: unknown) {

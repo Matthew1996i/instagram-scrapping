@@ -21,12 +21,14 @@ export const performanceRows = (posts: Document[], range: AudienceRange) => post
     history: history.map((entry: Document) => ({ at: entry.fetchedAt, likes: known(entry.metrics?.likeCount), comments: known(entry.metrics?.commentCount), views: known(entry.metrics?.viewCount), plays: known(entry.metrics?.playCount), shares: known(entry.metrics?.shareCount), saves: known(entry.metrics?.saveCount), reposts: known(entry.metrics?.repostCount) })),
   }];
 });
-export const publicationPerformance = async (database: ReadDatabaseService, username: string | string[], range: AudienceRange) => {
+export const publicationPerformance = async (database: ReadDatabaseService, username: string | string[], range: AudienceRange, allTime = false) => {
   const posts = await database.collection('posts').aggregate([
     { $match: { sourceKeys: { $in: (Array.isArray(username) ? username : [username]).map(value => `profile:${value}`) }, isDeleted: { $ne: true } } },
     { $set: { published: { $convert: { input: { $ifNull: ['$publishedSnapshot.media.publishedAt', { $ifNull: ['$media.publishedAt', '$preview.publishedAt'] }] }, to: 'date', onError: null, onNull: null } } } },
     { $match: { published: { $gte: range.from, $lte: range.to } } },
     { $project: { ...postSummaryProjection, 'media.fetchedAt': 1, 'publishedSnapshot.media.fetchedAt': 1, metricsHistory: 1 } },
   ]).toArray();
-  return performanceRows(posts, range).sort((a, b) => Date.parse(b.media?.publishedAt || '') - Date.parse(a.media?.publishedAt || ''));
+  const rows = performanceRows(posts, range);
+  return allTime ? rows.filter(row => row.interactions !== null).sort((a, b) => b.interactions! - a.interactions! || a.shortcode.localeCompare(b.shortcode)).slice(0, 10)
+    : rows.sort((a, b) => Date.parse(b.media?.publishedAt || '') - Date.parse(a.media?.publishedAt || ''));
 };

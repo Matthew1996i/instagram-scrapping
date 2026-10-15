@@ -4,14 +4,18 @@ import { IdentityError, tokenDigest } from './identity';
 import { configurationAllowed, configurationCategories, intersectProfiles, permissions, type Permission, type WorkspaceAccess } from './workspace-policy';
 
 type Workspace = { _id: string; name: string; ownerId: string; deletedAt?: Date };
-type Member = { _id: string; workspaceId: string; userId: string; groupIds: string[]; profiles: string[] | null };
+type Member = { _id: string; workspaceId: string; userId: string; groupIds: string[] };
 type Role = { _id: string; workspaceId: string; name: string; permissions: Permission[] };
 type Group = { _id: string; workspaceId: string; name: string; roleIds: string[]; profiles: string[] | null };
-type Invitation = { _id: string; workspaceId: string; email: string; digest: string; groupIds: string[]; profiles: string[] | null; expiresAt: Date; acceptedAt?: Date; createdBy: string };
+type ManagedGroup = Group & { userIds: string[] };
+type Invitation = { _id: string; workspaceId: string; email: string; digest: string; groupIds: string[]; expiresAt: Date; acceptedAt?: Date; createdBy: string };
 export class WorkspaceService {
   constructor(private readonly db: Db, private readonly sendInvite?: (email: string, token: string, workspace: string) => Promise<void>) {}
   private collection<T extends { _id: string }>(name: string) { return this.db.collection<T>(name); }
   async initialize() {
+    await this.db.collection('workspace_roles').updateMany({ permissions: 'brand:manage' }, [{ $set: { permissions: {
+      $setDifference: [{ $setUnion: ['$permissions', ['brand:view', 'brand:create', 'brand:update', 'brand:select']] }, ['brand:manage']],
+    } } }]);
     for (const action of ['read', 'write', 'update', 'delete']) {
       const old = [`configuration:${action}`, 'workspace:manage'];
       await this.db.collection('workspace_roles').updateMany({ permissions: { $in: old } }, [{ $set: { permissions: { $setUnion: ['$permissions', configurationCategories.map(category => `configuration:${category}:${action}`)] } } }]);
@@ -39,14 +43,14 @@ export class WorkspaceService {
     const _id = user.id;
     await this.collection<Workspace>('workspaces').updateOne({ _id }, { $setOnInsert: { name: `Workspace de ${user.name}`, ownerId: user.id } }, { upsert: true });
     await this.collection<Member>('workspace_members').updateOne({ _id: `${_id}:${user.id}` }, { $setOnInsert: {
-      workspaceId: _id, userId: user.id, groupIds: [], profiles: null } }, { upsert: true });
+      workspaceId: _id, userId: user.id, groupIds: [] } }, { upsert: true });
     return _id;
   }
   async create(user: { id: string; name: string }, input: unknown) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new IdentityError(400, 'Dados inválidos.');
     const workspace: Workspace = { _id: randomUUID(), name: this.name((input as Record<string, unknown>).name), ownerId: user.id };
     await this.collection<Workspace>('workspaces').insertOne(workspace);
-    try { await this.collection<Member>('workspace_members').insertOne({ _id: `${workspace._id}:${user.id}`, workspaceId: workspace._id, userId: user.id, groupIds: [], profiles: null }); }
+    try { await this.collection<Member>('workspace_members').insertOne({ _id: `${workspace._id}:${user.id}`, workspaceId: workspace._id, userId: user.id, groupIds: [] }); }
     catch (error) { await this.collection<Workspace>('workspaces').deleteOne({ _id: workspace._id }); throw error; }
     return { message: 'Workspace criado.', workspaceId: workspace._id };
   }
@@ -70,7 +74,7 @@ export class WorkspaceService {
     const roles = await this.collection<Role>('workspace_roles').find({ workspaceId: id, _id: { $in: [...new Set(groups.flatMap(group => group.roleIds))] } }).toArray();
     return { id, name: workspace.name, ownerId: workspace.ownerId, grants: groups.map(group => ({
       permissions: [...new Set(roles.filter(role => group.roleIds.includes(role._id)).flatMap(role => role.permissions))],
-      profiles: intersectProfiles(group.profiles, member.profiles),
+      profiles: group.profiles,
     })) };
   }
   private async manage(user: { id: string; name: string }, id: string, method = 'GET', resource = 'roles') {
@@ -140,9 +144,14 @@ export class WorkspaceService {
     ]);
     const users = await this.db.collection<{ _id: string; name: string; email: string }>('users').find({ _id: { $in: members.map(member => member.userId) } }, { projection: { name: 1, email: 1 } }).toArray();
     const all = !resource;
+    const canReadMembers = all || resource === 'members' || configurationAllowed(workspace, 'GET', 'members');
+    const visibleMembers = canReadMembers ? members : [];
     return { workspace, roles: all || resource === 'roles' ? roles : resource === 'groups' ? roles.map(role => ({ ...role, permissions: [] })) : [],
-      groups: all || resource === 'groups' ? groups : ['members', 'invitations'].includes(resource || '') ? groups.map(group => ({ ...group, roleIds: [], profiles: [] })) : [],
-      invitations: all || ['members', 'invitations'].includes(resource || '') ? invitations : [], permissions, members: (all || ['members', 'invitations'].includes(resource || '') ? members : []) .map(member => ({ ...member, user: users.find(user => user._id === member.userId) })) };
+      groups: (all || resource === 'groups' ? groups : ['members', 'invitations'].includes(resource || '') ? groups.map(group => ({ ...group, roleIds: [], profiles: [] })) : [])
+        .map(group => ({ ...group, ...(canReadMembers ? { userIds: members.filter(member => member.groupIds.includes(group._id)).map(member => member.userId) } : {}) })),
+      invitations: all || ['members', 'invitations'].includes(resource || '') ? invitations : [], permissions,
+      members: (all || ['members', 'invitations'].includes(resource || '') || resource === 'groups' && canReadMembers ? visibleMembers : [])
+        .map(member => ({ ...member, user: users.find(user => user._id === member.userId) })) };
 
   }
   async mutate(user: { id: string; name: string; email: string }, id: string, resource: string, method: string, itemId: string | undefined, input: Record<string, unknown>) {
@@ -157,20 +166,38 @@ export class WorkspaceService {
       return this.save('workspace_roles', id, itemId, value);
     }
     if (resource === 'groups' && ['POST', 'PUT', 'DELETE'].includes(method)) {
-      if (method === 'DELETE') return this.remove('workspace_groups', id, itemId);
+      if (method === 'DELETE') {
+        const removed = await this.remove('workspace_groups', id, itemId);
+        await this.collection<Member>('workspace_members').updateMany({ workspaceId: id }, { $pull: { groupIds: itemId } });
+        return removed;
+      }
       const roleIds = this.ids(input.roleIds); await this.validIds('workspace_roles', id, roleIds);
       const value: Group = { _id: itemId || randomUUID(), workspaceId: id, name: this.name(input.name), roleIds, profiles: this.profiles(input.profiles) };
       const roles = await this.collection<Role>('workspace_roles').find({ workspaceId: id, _id: { $in: roleIds } }).toArray();
       this.mayDelegate(access, user.id, [{ permissions: roles.flatMap(role => role.permissions), profiles: value.profiles }]);
-      return this.save('workspace_groups', id, itemId, value);
+      const canEditMembers = configurationAllowed(access, 'GET', 'members') && configurationAllowed(access, 'PUT', 'members');
+      const selectedUserIds = input.userIds === undefined ? undefined : this.ids(input.userIds);
+      if (selectedUserIds && !canEditMembers) throw new IdentityError(403, 'Sem permissão para alterar os membros do grupo.');
+      if (selectedUserIds) {
+        if (selectedUserIds.includes(access.ownerId)) throw new IdentityError(400, 'O dono já participa do workspace.');
+        const selectedMembers = await this.collection<Member>('workspace_members').find({ workspaceId: id, userId: { $in: selectedUserIds } }).toArray();
+        if (selectedMembers.length !== selectedUserIds.length) throw new IdentityError(400, 'Seleção de usuários inválida.');
+      }
+      if (!itemId) await this.collection<Group>('workspace_groups').insertOne(value);
+      else if (!(await this.collection<Group>('workspace_groups').replaceOne({ _id: itemId, workspaceId: id }, value)).matchedCount) throw new IdentityError(404, 'Registro não encontrado.');
+      if (selectedUserIds) {
+        await this.collection<Member>('workspace_members').updateMany({ workspaceId: id, userId: { $nin: selectedUserIds } }, { $pull: { groupIds: value._id } });
+        await this.collection<Member>('workspace_members').updateMany({ workspaceId: id, userId: { $in: selectedUserIds } }, { $addToSet: { groupIds: value._id } });
+      }
+      return { message: 'Alterações salvas.' };
     }
     if (resource === 'members' && itemId && ['PUT', 'DELETE'].includes(method)) {
       if (itemId === access.ownerId) throw new IdentityError(403, 'O acesso do dono não pode ser alterado.');
       const filter = { workspaceId: id, userId: itemId };
       if (method === 'DELETE') { await this.collection<Member>('workspace_members').deleteOne(filter); return { message: 'Acesso removido.' }; }
       const groupIds = this.ids(input.groupIds); await this.validIds('workspace_groups', id, groupIds);
-      await this.delegatedGroups(access, user.id, groupIds, this.profiles(input.profiles));
-      const result = await this.collection<Member>('workspace_members').updateOne(filter, { $set: { groupIds, profiles: this.profiles(input.profiles) } });
+      await this.delegatedGroups(access, user.id, groupIds, null);
+      const result = await this.collection<Member>('workspace_members').updateOne(filter, { $set: { groupIds } });
       if (!result.matchedCount) throw new IdentityError(404, 'Pessoa não encontrada.');
       return { message: 'Acesso atualizado.' };
     }
@@ -183,9 +210,9 @@ export class WorkspaceService {
       if (email === owner?.email) throw new IdentityError(400, 'O dono já participa do workspace.');
       const groupIds = this.ids(input.groupIds);
       await this.validIds('workspace_groups', id, groupIds);
-      await this.delegatedGroups(access, user.id, groupIds, this.profiles(input.profiles));
+      await this.delegatedGroups(access, user.id, groupIds, null);
       const token = randomBytes(32).toString('base64url'), invitation: Invitation = { _id: randomUUID(), workspaceId: id, email, groupIds,
-        profiles: this.profiles(input.profiles), digest: tokenDigest(token), expiresAt: new Date(Date.now() + 7 * 86400_000), createdBy: user.id };
+        digest: tokenDigest(token), expiresAt: new Date(Date.now() + 7 * 86400_000), createdBy: user.id };
       await this.collection<Invitation>('workspace_invitations').insertOne(invitation);
       try { await this.sendInvite(email, token, access.name); } catch { await this.collection<Invitation>('workspace_invitations').deleteOne({ _id: invitation._id }); throw new IdentityError(503, 'Não foi possível enviar o convite. Tente novamente.'); }
       return { message: 'Convite enviado. Ele expira em sete dias.' };
@@ -222,7 +249,7 @@ export class WorkspaceService {
     const workspace = await this.collection<Workspace>('workspaces').findOne({ _id: invitation.workspaceId, deletedAt: { $exists: false } });
     if (!workspace || workspace.ownerId === user.id) throw new IdentityError(400, 'Convite inválido.');
     await this.collection<Member>('workspace_members').updateOne({ _id: `${workspace._id}:${user.id}` }, { $set: {
-      workspaceId: workspace._id, userId: user.id, groupIds: invitation.groupIds, profiles: invitation.profiles } }, { upsert: true });
+      workspaceId: workspace._id, userId: user.id, groupIds: invitation.groupIds } }, { upsert: true });
     return { message: 'Você entrou no workspace.', workspaceId: workspace._id };
   }
 }

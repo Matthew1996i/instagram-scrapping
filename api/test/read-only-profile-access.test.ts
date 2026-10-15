@@ -34,6 +34,7 @@ const fixture = () => {
     profile_subscriptions: ['duplicate', 'subscribed'].map(username => ({ _id: `owner:instagram:${username}`, username,
       workspace_id: 'owner', source: 'instagram', enabled: false, instagram_username: `local.${username}` })),
     brand_workspaces: [{ _id: 'brand:owner', name: 'Brand', usernames: ['personal', 'managed', 'subscribed', 'foreign'] }],
+    brand_configurations: [], brand_configuration_selections: [],
     profiles: [], posts: [], accounts: [], jobs: [], monitors: [], profile_metric_history: [], profile_analysis: [],
   };
   for (const profile of rows.registered_profiles) {
