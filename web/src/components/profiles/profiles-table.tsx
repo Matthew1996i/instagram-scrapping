@@ -7,7 +7,7 @@ import { usePermission } from '@/components/layout/workspace-provider';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useMemo, useState } from 'react';
-import { Modal } from 'antd';
+import { AppDrawer } from '@/components/drawer/app-drawer';
 import { Plus } from 'lucide-react';
 import type { ColumnsType } from 'antd/es/table';
 import type { Registration } from '@/services/profiles/profiles.types';
@@ -19,8 +19,14 @@ import { DeleteProfileButton } from './delete-profile-button';
 import { ProfileAvatar } from './profile-avatar';
 import { VerifiedBadge } from './verified-badge';
 import { analysisChoices } from '@/services/profiles/analysis-choices';
+import { useAppQuery } from '@/core/query/use-app-query';
+import { readProfiles } from '@/services/profiles/profiles.actions';
+import { useOperationError } from '@/components/layout/use-operation-error';
 
-export function ProfilesTable({ profiles, readOnly = false }: { profiles: Registration[]; readOnly?: boolean }) {
+export function ProfilesTable({ profiles: initialProfiles, readOnly = false }: { profiles: Registration[]; readOnly?: boolean }) {
+  const query = useAppQuery('profiles', ['list'], readProfiles, { initialData: initialProfiles, refetchInterval: 5000, refetchOnWindowFocus: true });
+  const profiles = query.data ?? initialProfiles;
+  useOperationError(query.error?.message);
   const canCreate = usePermission('profiles:create');
   const router = useRouter();
   const [status, setStatus] = useState('all');
@@ -45,7 +51,7 @@ export function ProfilesTable({ profiles, readOnly = false }: { profiles: Regist
     { title: 'Publicações', key: 'posts', width: 110, align: 'right', render: (_, profile) => number(profile.snapshot?.counts?.posts) },
     { title: 'Monitoramento', key: 'enabled', width: 125, render: (_, profile) => <span className={`monitoring-status ${profile.enabled ? 'is-active' : 'is-paused'}`}><i aria-hidden="true" />{profile.enabled ? 'Ativo' : 'Pausado'}</span> },
     { title: 'Próxima coleta', dataIndex: 'next_run_at', width: 160, render: value => date(value) },
-    { title: 'Ações', key: 'actions', width: 80, render: (_, profile) => <div className="table-actions">
+    { title: 'Ações', key: 'actions', className: 'table-actions-column', width: 88, render: (_, profile) => <div className="table-actions">
       {!readOnly && <DeleteProfileButton username={profile.username} iconOnly />}</div> },
   ];
   return <>
@@ -69,8 +75,8 @@ export function ProfilesTable({ profiles, readOnly = false }: { profiles: Regist
         },
       })}
       emptyText={<TableEmptyState filtered={!!search.trim() || status !== 'all'} title={search.trim() || status !== 'all' ? 'Nenhum perfil encontrado' : 'Adicione seu primeiro perfil'} description={search.trim() || status !== 'all' ? 'Tente outro nome ou limpe os filtros para ver todos os perfis.' : 'Acompanhe as métricas e as publicações dos perfis da sua marca em um só lugar.'} actionLabel={search.trim() || status !== 'all' ? 'Limpar filtros' : 'Adicionar perfil'} onAction={search.trim() || status !== 'all' ? () => { setSearch(''); setStatus('all'); } : !readOnly && canCreate ? () => setAdding(true) : undefined} />} />
-    <Modal title="Adicionar perfil" open={adding} onCancel={() => setAdding(false)} footer={null} destroyOnHidden>
+    <AppDrawer title="Adicionar perfil" size={480} open={adding} onClose={() => setAdding(false)} destroyOnHidden>
       <AddProfileForm onAdded={() => setAdding(false)} onCancel={() => setAdding(false)} />
-    </Modal>
+    </AppDrawer>
   </>;
 }

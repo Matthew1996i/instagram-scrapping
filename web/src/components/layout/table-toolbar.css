@@ -1,0 +1,4 @@
+.table-toolbar .table-toolbar-filter-button{display:inline-flex;align-items:center;justify-content:center;gap:6px;flex:none;height:32px;padding:0 10px;border-color:var(--border);font-size:11px;box-shadow:none}
+.table-toolbar .table-toolbar-filter-button.is-filtered{border-color:var(--primary);color:var(--primary);background:var(--accent-soft)}
+.table-toolbar .table-toolbar-filter-count{display:inline-flex;align-items:center;justify-content:center;flex:none;box-sizing:border-box;width:18px;min-width:18px;height:18px;margin:0;padding:0;border-radius:50%;background:var(--surface-secondary);color:var(--text-secondary);font-size:10px;font-weight:600;line-height:18px;text-align:center}
+.table-toolbar .is-filtered .table-toolbar-filter-count{background:var(--primary);color:white}

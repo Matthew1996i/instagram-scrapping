@@ -11,6 +11,6 @@ export function PostImage({ src, alt, loading, shortcode, position = 0, width = 
     return () => clearTimeout(retry);
   }, [failedSource]);
   return src && failedSource !== src
-    ? <img src={shortcode ? apiAssetUrl(`/images?post=${encodeURIComponent(shortcode)}&position=${position}&width=${width}`) : imageUrl(src)} alt={alt} loading={loading} decoding="async" onError={() => setFailedSource(src)} />
+    ? <img src={shortcode ? apiAssetUrl(`/images?post=${encodeURIComponent(shortcode)}&position=${position}&width=${width}`) : imageUrl(src, width)} alt={alt} loading={loading} decoding="async" onError={() => setFailedSource(src)} />
     : <span className="postImageUnavailable" role="img" aria-label="Imagem indisponível"><ImageOff aria-hidden="true" size={28} strokeWidth={1.25} /></span>;
 }

@@ -3,7 +3,7 @@ import { App } from 'antd';
 import { usePermission } from '@/components/layout/workspace-provider';
 import { useOperationError } from '@/components/layout/use-operation-error';
 
-import { useState, useTransition } from 'react';
+import { useAppMutation } from '@/core/query/use-app-query';
 import { useRouter } from 'next/navigation';
 import { deleteProfileFromCard } from '@/app/actions';
 import { Button } from '@/components/ui/button';
@@ -14,20 +14,13 @@ export function DeleteProfileButton({ username, iconOnly = false }: { username: 
   const { message } = App.useApp();
   const allowed = usePermission('profiles:delete', username);
   const router = useRouter();
-  const [pending, startTransition] = useTransition();
-  const [error, setError] = useState('');
-  useOperationError(error);
-  function remove() {
-    setError('');
-    startTransition(async () => {
-      try {
-        await deleteProfileFromCard(username); message.success("Perfil excluído.");
-        router.refresh();
-      } catch {
-        setError('Não foi possível excluir. Tente novamente.');
-      }
-    });
-  }
+  const mutation = useAppMutation('profiles', deleteProfileFromCard, ['profiles', 'brand', 'posts']);
+  const pending = mutation.isPending;
+  useOperationError(mutation.error?.message);
+  const remove = async () => {
+    try { await mutation.mutateAsync(username); message.success('Perfil excluído.'); router.refresh(); }
+    catch { /* The mutation error is displayed by useOperationError. */ }
+  };
   if (!allowed) return null;
   if (iconOnly) return <TableAction label="Excluir perfil" aria-label={`Excluir perfil @${username}`} icon={<Trash2 size={15} />} danger disabled={pending} loading={pending} onClick={remove} />;
   return <div className={`profile-delete-action relative z-20 ${iconOnly ? 'profile-delete-icon' : 'w-full'}`}>

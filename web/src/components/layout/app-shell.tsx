@@ -3,16 +3,17 @@
 import { useEffect, useState } from 'react';
 import { Tooltip } from 'antd';
 import { useWorkspace } from './workspace-provider';
-import { canManage, canConfigure } from '@/services/workspaces/workspaces.types';
+import { canManage, canConfigure, canViewBrand } from '@/services/workspaces/workspaces.types';
 import { BrandWordmark } from '@/components/brand/brand-wordmark';
 import { brand } from '@/core/brand';
 import { AccountFooter } from './account-footer';
 import { AccountHeader } from './account-header';
 import { PageHeaderFiltersProvider, PageHeaderFiltersSlot, PageHeaderHeadingSlot } from './page-header-filters';
 import './page-header-filters.css';
+import './app-chrome.css';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { ArrowLeft, UsersRound, ChartNoAxesCombined, ChevronLeft, ShieldCheck, UserPlus } from 'lucide-react';
+import { ArrowLeft, UsersRound, ChartNoAxesCombined, ChevronLeft, ShieldCheck, UserPlus, Layers3 } from 'lucide-react';
 
 export const AppShell = ({ children }: { children: React.ReactNode }) => {
   const pathname = usePathname();
@@ -28,12 +29,13 @@ export const AppShell = ({ children }: { children: React.ReactNode }) => {
         <section className="sidebar-category" aria-label="Monitoramento">
           <div className="sidebar-section-label">Monitoramento</div>
           <Tooltip title="Seus perfis" placement="right"><Link href="/" className={`home-navigation${pathname === '/' ? ' active' : ''}`} aria-current={pathname === '/' ? 'page' : undefined} aria-label="Seus perfis"><UsersRound size={16} strokeWidth={1.7} /><span>Seus perfis</span></Link></Tooltip>
-          <Tooltip title="Minha marca" placement="right"><Link href="/brand" className={`home-navigation${pathname === '/brand' ? ' active' : ''}`} aria-current={pathname === '/brand' ? 'page' : undefined} aria-label="Minha marca"><ChartNoAxesCombined size={16} strokeWidth={1.7} /><span>Minha marca</span></Link></Tooltip>
+          {canViewBrand(context?.workspace) && <Tooltip title="Minha marca" placement="right"><Link href="/brand" className={`home-navigation${pathname === '/brand' ? ' active' : ''}`} aria-current={pathname === '/brand' ? 'page' : undefined} aria-label="Minha marca"><ChartNoAxesCombined size={16} strokeWidth={1.7} /><span>Minha marca</span></Link></Tooltip>}
+          {canViewBrand(context?.workspace) && <Tooltip title="Perfis de análise" placement="right"><Link href="/brand/configurations" className={`home-navigation${pathname.startsWith('/brand/configurations') ? ' active' : ''}`} aria-current={pathname.startsWith('/brand/configurations') ? 'page' : undefined} aria-label="Perfis de análise"><Layers3 size={16} strokeWidth={1.7} /><span>Perfis de análise</span></Link></Tooltip>}
         </section>
         {canManage(context?.workspace) && <section className="sidebar-category" aria-label="Administração">
           <div className="sidebar-section-label">Administração</div>
           {([
-            ['/settings/groups', 'Grupos', UsersRound], ['/settings/access-profiles', 'Perfis de acesso', ShieldCheck], ['/settings/users', 'Usuários e convites', UserPlus],
+            ['/settings/users', 'Usuários', UserPlus], ['/settings/groups', 'Grupos', UsersRound], ['/settings/access-profiles', 'Permissões', ShieldCheck],
           ] as const).filter(([href]) => canConfigure(context?.workspace, 'read', href.endsWith('/groups') ? 'groups' : href.endsWith('/users') ? 'users' : 'access-profiles')).map(([href, label, Icon]) => <Tooltip key={href} title={label} placement="right"><Link href={href} className={`home-navigation${pathname === href ? ' active' : ''}`} aria-current={pathname === href ? 'page' : undefined} aria-label={label}><Icon size={16} strokeWidth={1.7} /><span>{label}</span></Link></Tooltip>)}
         </section>}
       </nav>

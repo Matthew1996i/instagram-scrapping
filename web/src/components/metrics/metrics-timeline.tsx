@@ -13,13 +13,15 @@ import { AudienceInsights } from '@/components/audience/audience-insights';
 import { timelinePoints } from './timeline-points';
 import { CommentWordCloud } from './comment-word-cloud';
 import { PublicationPerformanceList } from './publication-performance';
-import { GrowthComparison } from './growth-comparison';
 import { useAudienceData } from '@/components/audience/use-audience-data';
 import { CommentsChart } from './comments-chart';
 import { DashboardSkeleton } from './dashboard-skeleton';
 import { AnalysisPeriodPicker } from '@/components/filters/analysis-period-picker';
 import { useAnalysisFilters } from '@/components/filters/use-analysis-filters';
 import { PageHeaderFilters } from '@/components/layout/page-header-filters';
+import { followerChanges } from '@/services/profiles/follower-changes';
+import { FollowerChangeIndicators } from './follower-change-indicators';
+import { previousAnalysisRange } from '@/shared/analysis-range';
 import './dashboard-density.css';
 
 type TimelinePoint = ReturnType<typeof timelinePoints>[number];
@@ -27,6 +29,8 @@ type TimelinePoint = ReturnType<typeof timelinePoints>[number];
 export const MetricsTimeline = ({ history, username, refreshKey, source = 'local' }: { history: Metric[]; username: string; refreshKey: number; source?: string }) => {
   const { range, setRange } = useAnalysisFilters(30);
   const { data, error } = useAudienceData(username, range[0].toISOString(), range[1].toISOString(), source);
+  const previousRange = previousAnalysisRange(range[0], range[1]);
+  const { data: previousData } = useAudienceData(username, previousRange[0].toISOString(), previousRange[1].toISOString(), source);
   const points = useMemo(() => timelinePoints(history, range[0], range[1]),
     [history, range]);
   const controls = <div className="card brand-filters profile-filters"><div className="periodControls"><span id="analysis-period-label" className="filter-period-label">Período de análise</span>
@@ -36,7 +40,7 @@ export const MetricsTimeline = ({ history, username, refreshKey, source = 'local
     <div className="dashboard-density profile-metrics"><PageHeaderFilters>{controls}</PageHeaderFilters>
     {error ? <div className="card" role="alert">{error}</div> : !data ? <DashboardSkeleton /> : <>
       <AudienceInsights username={username} data={data} refreshKey={refreshKey}>
-        <div className="audience-dashboard profile-trend-charts"><FollowersChart points={points} range={range} history={history} /><CommentsChart comments={data.comments ?? []} analysis={data.analysis} range={range} /></div>
+        <div className="audience-dashboard profile-trend-charts"><FollowersChart points={points} range={range} history={history} /><CommentsChart previousTotal={previousData?.comments?.length} comments={data.comments ?? []} analysis={data.analysis} range={range} /></div>
       </AudienceInsights>
       <div className="dashboard-context-grid"><AudienceFeedback data={data} /><CommentWordCloud comments={data.comments ?? []} height={220} /></div>
       <PublicationPerformanceList username={username} from={range[0].toISOString()} to={range[1].toISOString()} />
@@ -54,26 +58,27 @@ const FollowersChart = ({ points, range, history }: { points: TimelinePoint[]; r
   const domain: [number, number] = [Math.max(0, minimum - padding), maximum + padding];
   const first = values[0];
   const latest = values.at(-1);
-  const growth = measured.length > 1 && measured[0].capturedAt !== measured.at(-1)?.capturedAt ? latest! - first : null;
+  const changes = followerChanges(history, range[0].valueOf(), range[1].valueOf());
+  const previous = previousAnalysisRange(range[0], range[1]);
+  const previousChanges = followerChanges(history, previous[0].valueOf(), previous[1].valueOf());
   const days = range[1].startOf('day').diff(range[0].startOf('day'), 'day');
   const ticks = Array.from({ length: days + 1 }, (_, index) => index)
     .map(index => range[0].startOf('day').add(index, 'day').hour(12).valueOf())
     .filter(time => time >= range[0].valueOf() && time <= range[1].valueOf());
 
 
-  return <section className="card chartCard followersChart" aria-label="Evolução de seguidores">
-    <div className="chart-heading"><div className="followersChartSeries"><span aria-hidden="true" />Crescimento de seguidores</div><strong>{growth === null ? '—' : `${growth > 0 ? '+' : ''}${number(growth)}`}<span className="growth-current-unit">seguidores no período</span></strong></div>
-    <GrowthComparison history={history} range={range} />
+  return <section className="card chartCard followersChart" aria-label="Monitoramento de seguidores">
+    <div className="chart-heading"><div className="followersChartSeries">Monitoramento de seguidores</div><FollowerChangeIndicators changes={changes} previous={previousChanges} /></div>
     {measured.length > 0 ? <><div className="chartArea" role="img"
       aria-label={`Seguidores: ${number(first)} no início das coletas e ${number(latest)} na última coleta do período.`}>
       <ResponsiveContainer width="100%" height="100%">
-        <AreaChart data={points} margin={{ top: 12, right: 8, left: 0, bottom: 0 }}>
+        <AreaChart data={points} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
           <CartesianGrid stroke="#ececea" strokeOpacity={0.75} vertical={true} strokeDasharray="3 5" />
-          <XAxis dataKey="time" type="number" domain={[range[0].valueOf(), range[1].valueOf()]} ticks={days > 1 ? ticks : undefined} minTickGap={20}
+          <XAxis padding={{ left: 8, right: 8 }} dataKey="time" type="number" domain={[range[0].valueOf(), range[1].valueOf()]} ticks={days > 1 ? ticks : undefined} minTickGap={20}
             tickFormatter={value => dayjs(Number(value)).tz('America/Sao_Paulo').format(days > 1 ? 'DD/MM' : 'HH:mm')}
             stroke="#72736e" tickLine={false} axisLine={false} tick={{ fontSize: 10 }} />
           <YAxis domain={domain} allowDecimals={false} tickFormatter={value => number(value)}
-            tickCount={3} width={76} stroke="#72736e" tickLine={false} axisLine={false}
+            tickCount={3} width={60} stroke="#72736e" tickLine={false} axisLine={false}
             tick={{ fontSize: 10 }} />
           <Tooltip labelFormatter={value => {
             const point = points.find(item => item.time === Number(value));

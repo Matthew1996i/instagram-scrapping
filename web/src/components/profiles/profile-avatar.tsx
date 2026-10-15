@@ -15,6 +15,6 @@ export function ProfileAvatar({ src, name, className = '' }: {
   const available = src && failedSource !== src;
   return <span className={`profileAvatar ${className}`} role="img" aria-label={`Foto de ${name}`}>
     <span className="profileAvatar-initials" aria-hidden="true">{name.replace(/^@/, '').split(/[._\s]+/).filter(Boolean).slice(0, 2).map(part => part[0]).join('').toUpperCase()}</span>
-    {available && <img src={src} alt="" decoding="async" style={{ opacity: loadedSource === src ? 1 : 0 }} onLoad={() => setLoadedSource(src)} onError={() => setFailedSource(src)} />}
+    {available && <img src={src} alt="" loading="lazy" decoding="async" style={{ opacity: loadedSource === src ? 1 : 0 }} onLoad={() => setLoadedSource(src)} onError={() => setFailedSource(src)} />}
   </span>;
 }

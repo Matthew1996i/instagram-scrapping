@@ -9,7 +9,13 @@ import { TableEmptyState } from '@/components/feedback/table-empty-state';
 import { WorkspaceNameDrawer } from '@/components/layout/workspace-name-drawer';
 import { DeleteWorkspaceDrawer } from './delete-workspace-drawer';
 import type { WorkspaceListItem } from '@/services/workspaces/workspaces.types';
-export const WorkspacesManager = ({ workspaces, userId, activeId }: { workspaces: WorkspaceListItem[]; userId: string; activeId: string }) => {
+import { useAppQuery } from '@/core/query/use-app-query';
+import { readWorkspaces } from '@/services/workspaces/workspaces.actions';
+import { useOperationError } from '@/components/layout/use-operation-error';
+export const WorkspacesManager = ({ workspaces: initialWorkspaces, userId, activeId }: { workspaces: WorkspaceListItem[]; userId: string; activeId: string }) => {
+  const query = useAppQuery('workspaces', ['list'], readWorkspaces, { initialData: initialWorkspaces });
+  const workspaces = query.data ?? initialWorkspaces;
+  useOperationError(query.error?.message);
   const [search, setSearch] = useState(''), [filter, setFilter] = useState('all');
   const [editor, setEditor] = useState<WorkspaceListItem | 'create'>(), [deleting, setDeleting] = useState<WorkspaceListItem>();
   const filtered = !!search.trim() || filter !== 'all';
@@ -24,7 +30,7 @@ export const WorkspacesManager = ({ workspaces, userId, activeId }: { workspaces
         { title: 'Workspace', dataIndex: 'name', render: (name, workspace) => <span>{name}{workspace._id === userId && <small className="workspace-list-badge">Pessoal</small>}</span> },
         { title: 'Seu acesso', render: (_, workspace) => workspace.ownerId === userId ? 'Proprietário' : 'Membro' },
         { title: 'Em uso', width: 120, render: (_, workspace) => workspace._id === activeId ? 'Workspace atual' : '—' },
-        { title: 'Ações', width: 110, render: (_, workspace) => <div className="workspace-row-actions">
+        { title: 'Ações', key: 'actions', className: 'table-actions-column', width: 88, render: (_, workspace) => <div className="workspace-row-actions">
           {workspace.canEdit && <TableAction label="Editar workspace" aria-label={`Editar workspace ${workspace.name}`} icon={<Pencil size={15} />} onClick={() => setEditor(workspace)} />}
           {workspace.ownerId === userId && <TableAction label="Excluir workspace" aria-label={`Excluir workspace ${workspace.name}`} hint={workspace._id === userId ? 'O workspace pessoal é o espaço padrão da sua conta.' : undefined} icon={<Trash2 size={15} />} danger disabled={!workspace.canDelete} onClick={() => setDeleting(workspace)} />}
         </div> },

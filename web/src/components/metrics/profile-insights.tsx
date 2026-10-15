@@ -1,14 +1,18 @@
+'use client';
 import { Eye, Heart, MessageCircle, Percent, Share2 } from 'lucide-react';
-import { getProfileDashboard } from '@/services/profiles/profiles.service';
+import { readProfileDashboard } from '@/services/profiles/profiles.actions';
+import { useAppQuery } from '@/core/query/use-app-query';
 import { publicationKpis } from '@/services/profiles/profile-kpis';
 import { number } from '@/shared/format';
 import { KpiCard } from './kpi-card';
 import { PublicationMix } from './publication-mix';
 
-export async function ProfileInsights({ username, followers, reportedPosts }: {
+export function ProfileInsights({ username, followers, reportedPosts }: {
   username: string; followers: number | null; reportedPosts: number | null;
 }) {
-  const data = await getProfileDashboard(username).catch(() => null);
+  const query = useAppQuery('profiles', ['dashboard', username], () => readProfileDashboard(username));
+  const data = query.data;
+  if (query.isPending) return <section className="section"><div className="card" role="status">Carregando indicadores de publicações…</div></section>;
   if (!data) return <section className="section" aria-label="Indicadores de publicações"><div className="card">
     <h2>Indicadores de publicações</h2><p className="empty">Os indicadores estão indisponíveis no momento. Tente atualizar a página.</p>
   </div></section>;

@@ -42,6 +42,6 @@ export const periodAnalysis = (username: string, from: string, to: string, start
 export const getCellComments = (username: string, from: string, to: string, cell: AudienceCell, page: number) =>
   api<CellComments>(`/registered-profiles/${encodeURIComponent(username)}/audience/comments?${audienceQuery(from, to, cell)}&page=${page}`);
 
-export const getPublicationPerformance = (username: string, from: string, to: string) => api<import('./profiles.types').PublicationPerformance[]>(`/registered-profiles/${encodeURIComponent(username)}/publications/performance?${new URLSearchParams({ from, to })}`);
+export const getPublicationPerformance = (username: string, from: string, to: string, allTime = false) => api<import('./profiles.types').PublicationPerformance[]>(`/registered-profiles/${encodeURIComponent(username)}/publications/performance?${new URLSearchParams({ from, to, ...(allTime ? { allTime: 'true' } : {}) })}`);
 
 export const correctProfileUsername = (username: string, handle: string) => api<{ username: string; instagram_username: string }>(`/registered-profiles/${encodeURIComponent(username)}`, { method: 'PATCH', body: JSON.stringify({ username: handle }) });

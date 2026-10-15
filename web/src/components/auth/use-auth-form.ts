@@ -1,12 +1,19 @@
 'use client';
-import { useActionState, useEffect, useState, type FormEvent, type ChangeEvent } from 'react';
+import { useEffect, useState, type FormEvent, type ChangeEvent } from 'react';
 import { App } from 'antd';
+import { useSessionMutation } from '@/core/query/use-app-query';
 import { validateAuth } from '@/services/auth/auth.validation';
 import { submitAuth } from '@/services/auth/auth.actions';
 import type { AuthMode, AuthState } from '@/services/auth/auth.types';
 
 export const useAuthForm = (mode: AuthMode) => {
-  const [state, action, pending] = useActionState(submitAuth.bind(null, mode), {} as AuthState);
+  const [state, setState] = useState<AuthState>({});
+  const mutation = useSessionMutation('auth', (form: FormData) => submitAuth(mode, {}, form));
+  const pending = mutation.isPending;
+  const action = async (form: FormData) => {
+    try { setState(await mutation.mutateAsync(form)); }
+    catch (error) { if (error instanceof Error && error.message.includes('NEXT_REDIRECT')) throw error; setState({ error: error instanceof Error ? error.message : 'Não foi possível concluir a solicitação.' }); }
+  };
   const [showPassword, setShowPassword] = useState(false), [token, setToken] = useState('');
   const [invitedEmail, setInvitedEmail] = useState('');
   useEffect(() => { if (mode === 'login' || mode === 'register') setInvitedEmail(sessionStorage.getItem('lince_invitation_email') || ''); }, [mode]);

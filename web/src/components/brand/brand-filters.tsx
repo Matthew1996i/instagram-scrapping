@@ -1,18 +1,18 @@
 'use client';
-import { Button, Select } from 'antd';
-import { SlidersHorizontal } from 'lucide-react';
+import { Select } from 'antd';
 import type { Dayjs } from 'dayjs';
 import { AnalysisPeriodPicker } from '@/components/filters/analysis-period-picker';
+import type { BrandConfiguration } from '@/services/brand/brand.types';
 
-type Props = { range: [Dayjs, Dayjs]; unit: string; usernames: string[]; handles?: Record<string, string>; disabled?: boolean;
-  onRange?: (range: [Dayjs, Dayjs]) => void; onUnit?: (unit: string) => void; onManage?: () => void };
-export const BrandFilters = ({ range, unit, usernames, handles = {}, disabled, onRange, onUnit, onManage }: Props) => {
-  return <div className="card brand-filters"><div className="periodControls">
-    <span className="filter-period-label" id="brand-period-label">Período de análise</span>
+type Props = { range: [Dayjs, Dayjs]; disabled?: boolean; configurations: BrandConfiguration[]; selectedId?: string; selecting?: boolean;
+  onRange?: (range: [Dayjs, Dayjs]) => void; onSelect?: (id: string) => void };
+export const BrandFilters = ({ range, disabled, onRange, configurations, selectedId, onSelect, selecting }: Props) => {
+  return <div className="card brand-filters"><div className="periodControls brand-filter-field">
+    <label className="brand-filter-label" id="brand-period-label">Período de análise</label>
     <AnalysisPeriodPicker value={range} onChange={onRange} disabled={disabled} labelledBy="brand-period-label" />
-    </div><div className="brand-unit-filter"><label htmlFor="brand-unit">Unidade</label>
-      <Select id="brand-unit" value={unit} onChange={onUnit} disabled={disabled}
-        options={[{ value: '', label: 'Todas as unidades' }, ...usernames.map(username => ({ value: username, label: `@${handles[username] || username}` }))]} />
-    </div><Button className="brand-manage-profiles" icon={<SlidersHorizontal size={15} />} onClick={onManage}
-      disabled={disabled || !onManage}>Gerenciar perfis</Button></div>;
+    </div><div className="brand-analysis-filter brand-filter-field"><label className="brand-filter-label" htmlFor="brand-analysis-profile">Perfil de análise</label>
+      <Select id="brand-analysis-profile" value={selectedId} placeholder="Escolha um perfil" disabled={disabled || selecting} loading={selecting}
+        onChange={onSelect} options={configurations.map(configuration => ({ value: configuration._id, label: configuration.name, disabled: !onSelect }))}
+        notFoundContent="Nenhum perfil de análise cadastrado" />
+    </div></div>;
 };

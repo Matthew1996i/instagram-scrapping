@@ -3,41 +3,22 @@ import { useOperationError } from '@/components/layout/use-operation-error';
 
 import { Settings } from 'lucide-react';
 import { useState } from 'react';
+import { useAppMutation, useAppQuery } from '@/core/query/use-app-query';
 import { AppDrawer } from '@/components/drawer/app-drawer';
 import { Button, ConfigProvider, Input, Tag, theme } from 'antd';
 import { deleteJevFromDrawer, readJevSettings, saveJevFromDrawer } from '@/app/actions';
-import type { JevSettings } from '@/services/settings/settings.types';
 
 export function JevSettingsDrawer() {
   const [open, setOpen] = useState(false);
-  const [settings, setSettings] = useState<JevSettings | null>(null);
   const [key, setKey] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  useOperationError(error);
-
-  async function show() {
-    setOpen(true);
-    setError('');
-    try { setSettings(await readJevSettings()); }
-    catch { setError('Não foi possível carregar as configurações.'); }
-  }
-
-  async function save() {
-    setBusy(true);
-    setError('');
-    try { setSettings(await saveJevFromDrawer(key)); setKey(''); }
-    catch (cause) { setError(cause instanceof Error ? cause.message : 'Não foi possível salvar a chave.'); }
-    finally { setBusy(false); }
-  }
-
-  async function remove() {
-    setBusy(true);
-    setError('');
-    try { setSettings(await deleteJevFromDrawer()); }
-    catch { setError('Não foi possível remover a chave.'); }
-    finally { setBusy(false); }
-  }
+  const query = useAppQuery('settings', ['jev'], readJevSettings, { enabled: open });
+  const saveMutation = useAppMutation('settings', saveJevFromDrawer, ['settings', 'profiles', 'brand']);
+  const deleteMutation = useAppMutation('settings', deleteJevFromDrawer, ['settings', 'profiles', 'brand']);
+  const settings = query.data ?? null, busy = saveMutation.isPending || deleteMutation.isPending;
+  useOperationError(query.error?.message || saveMutation.error?.message || deleteMutation.error?.message);
+  const show = () => setOpen(true);
+  const save = async () => { try { await saveMutation.mutateAsync(key); setKey(''); } catch { /* Error is displayed above. */ } };
+  const remove = async () => { try { await deleteMutation.mutateAsync(); } catch { /* Error is displayed above. */ } };
 
   return <ConfigProvider theme={{ algorithm: theme.defaultAlgorithm, token: {
     colorBgElevated: '#ffffff', colorBgContainer: '#ffffff',

@@ -25,7 +25,7 @@ export function PostTabs({ posts, profile, avatarUrl, pagination, counts, type =
     const published = (post: Post) => Date.parse(post.media?.publishedAt || post.preview?.publishedAt || post.firstSeen) || 0;
     return displayable.filter(post => type === 'all' || post.type === type).sort((a, b) => published(b) - published(a));
   }, [displayable, type]);
-  const items = useProfilePosts(profile, type, sorted, pagination, pagination?.total ?? totals[type]);
+  const items = useProfilePosts(profile, type, sorted, pagination, pagination?.total ?? totals[type], totals);
   const navigate = (targetType: PostType) => {
     if (targetType === type) return;
     setSelected(null);

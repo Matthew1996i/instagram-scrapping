@@ -1,6 +1,7 @@
 'use client';
 import ptBR from 'antd/locale/pt_BR';
 import { App, ConfigProvider } from 'antd';
+import './toast.css';
 export const UiProvider = ({ children }: { children: React.ReactNode }) => {
   return <ConfigProvider locale={ptBR} theme={{ token: {
     fontSize: 12,
@@ -16,11 +17,12 @@ export const UiProvider = ({ children }: { children: React.ReactNode }) => {
   }, components: {
     Tabs: { itemSelectedColor: '#245ae8', itemHoverColor: '#1d4cc9', itemActiveColor: '#173fae', inkBarColor: '#245ae8' },
     Pagination: { itemActiveColor: '#245ae8', itemActiveColorHover: '#1d4cc9' },
+    Message: { contentPadding: '10px 14px' },
     Input: { activeBorderColor: '#245ae8', hoverBorderColor: '#a2aaa0', activeShadow: 'none', errorActiveShadow: 'none', warningActiveShadow: 'none' },
     InputNumber: { activeBorderColor: '#245ae8', activeShadow: 'none' },
     Select: { activeBorderColor: '#245ae8', hoverBorderColor: '#a2aaa0', activeOutlineColor: 'transparent', optionSelectedBg: '#edf2ff', optionSelectedColor: '#245ae8', optionActiveBg: '#f5f6f7', optionSelectedFontWeight: 500 },
     DatePicker: { activeBorderColor: '#245ae8', hoverBorderColor: '#a2aaa0', activeShadow: 'none', cellActiveWithRangeBg: '#edf2ff', cellHoverWithRangeBg: '#dfe8ff', cellHoverBg: '#f0f1f2', cellRangeBorderColor: '#cad8ff' },
     Button: { primaryShadow: 'none', defaultShadow: 'none', dangerShadow: 'none' },
     Tree: { nodeSelectedBg: '#edf2ff', nodeHoverBg: '#f5f6f7' },
-  } }}><App component={false}>{children}</App></ConfigProvider>;
+  } }}><App component={false} message={{ stack: false, maxCount: 3 }}>{children}</App></ConfigProvider>;
 }

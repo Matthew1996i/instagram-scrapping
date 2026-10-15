@@ -1,8 +1,12 @@
 'use server';
 import { cookies } from 'next/headers';
 import { revalidatePath } from 'next/cache';
-import { workspaceCookie, workspaceRequest } from './workspaces.service';
-import type { AuthContext } from './workspaces.types';
+import { authContext, management, workspaceCookie, workspaceRequest } from './workspaces.service';
+import type { AuthContext, WorkspaceListItem } from './workspaces.types';
+export async function readAccountContext() { return await authContext() ?? null; }
+export async function readWorkspaceManagement(resource: 'roles' | 'groups' | 'members') { return management(resource); }
+export async function readWorkspaces() { return (await workspaceRequest<{ workspaces: WorkspaceListItem[] }>('/workspaces')).workspaces; }
+export async function readWorkspaceSelector() { return (await readWorkspaces()).map(workspace => ({ _id: workspace._id, name: workspace.name })); }
 export async function changeWorkspace(id: string) {
   try { await workspaceRequest('/auth/me', undefined, id);
     (await cookies()).set(workspaceCookie, id, { httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production', path: '/' });

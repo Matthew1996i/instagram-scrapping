@@ -1,0 +1,77 @@
+/* Shared inset keeps navigation and page chrome clear of the viewport edges. */
+.app-shell {
+  --page-space: 8px;
+  height: 100dvh;
+  min-height: 0;
+  padding: var(--page-space);
+  column-gap: var(--page-space);
+  grid-template-rows: minmax(0, 1fr);
+  overflow: hidden;
+}
+.app-shell .app-navigation {
+  position: relative;
+  top: auto;
+  height: 100%;
+  min-height: 0;
+  border: 1px solid var(--nav-border);
+  border-radius: 12px;
+}
+.app-shell .sidebar-header { border-radius: 11px 11px 0 0; }
+.app-shell .sidebar-toggle,
+.app-shell.sidebar-collapsed .sidebar-toggle {
+  top: 100%;
+  right: -12px;
+  transform: translateY(-50%);
+}
+.app-shell .app-stage {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  gap: var(--page-space);
+}
+.app-shell .topbar {
+  flex: none;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.app-shell .topbar .topbar-identity { padding-left: var(--page-space); gap: var(--page-space); }
+.app-shell .app-stage > main {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.app-shell .app-stage .profilesShell,
+.app-shell .app-stage .postPage {
+  height: 100%;
+  min-height: 0;
+}
+.app-shell .app-stage .shell,
+.app-shell .app-stage .workspace-management,
+.app-shell .app-stage .profile-dashboard,
+.app-shell .app-stage .brandShell { padding: 0; }
+.app-shell .app-stage .brandShell { width: 100%; margin: 0; }
+
+/* The same rhythm applies inside page headers, toolbars, tabs and cards. */
+.app-shell .topbar .topbar-content,
+.app-shell .topbar .page-header-filters .brand-filters,
+.app-shell .topbar .page-header-filters .periodControls,
+.app-shell .profiles-toolbar .table-toolbar,
+.app-shell .profiles-table.data-table,
+.app-shell .brand-dashboard,
+.app-shell .brand-content,
+.app-shell .brand-two-columns { gap: var(--page-space); }
+.app-shell .workspace-settings .profiles-toolbar { margin-bottom: var(--page-space); }
+.app-shell .workspace-paper-tabs .ant-tabs-body-holder { padding: var(--page-space); }
+.app-shell .table-guidance { margin-top: var(--page-space); }
+.app-shell .brand-filters { padding: var(--page-space); }
+.app-shell .dashboard-density { --dashboard-gap: var(--page-space); }
+.app-shell .profileLayout,
+.app-shell .profileGrid,
+.app-shell .postsGrid,
+.app-shell .audience-dashboard,
+.app-shell .insight-grid { gap: var(--page-space); }
+.app-shell .section { margin-top: var(--page-space); }
+.app-shell .sectionHead { gap: var(--page-space); margin-bottom: var(--page-space); }
+.app-shell .page-heading { gap: var(--page-space); margin-bottom: var(--page-space); }
+.app-shell .brand-section-heading { padding-inline: 12px; }

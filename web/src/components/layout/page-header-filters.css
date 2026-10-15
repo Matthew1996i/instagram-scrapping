@@ -5,14 +5,21 @@
 .topbar:has(.page-header-filters:not(:empty)) .topbar-content { flex-wrap: wrap; gap: 8px 20px; min-height: 64px; padding-block: 10px; }
 .topbar:has(.page-header-filters:not(:empty)) .topbar-identity { flex: 1 1 260px; }
 .topbar .page-header-filters { min-width: 0; max-width: 100%; flex: 0 1 auto; }
-.topbar .page-header-filters .brand-filters { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; padding: 0; margin: 0; background: transparent; border: 0; border-radius: 0; box-shadow: none; }
-.topbar .page-header-filters .periodControls { display: flex; align-items: center; flex-direction: row; gap: 8px; margin: 0; min-width: 0; }
+.topbar .page-header-filters .brand-filters { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 8px 14px; padding: 0; margin: 0; background: transparent; border: 0; border-radius: 0; box-shadow: none; }
+.topbar .page-header-filters .periodControls { display: flex; align-items: flex-start; flex-direction: column; gap: 4px; margin: 0; min-width: 0; }
 .topbar .page-header-filters .filter-period-label, .topbar .brand-unit-filter label { margin: 0; font-size: 10px; line-height: 15px; white-space: nowrap; }
-.topbar .page-header-filters .analysis-period-picker { width: 430px; max-width: 100%; height: 32px; }
+.topbar .page-header-filters .analysis-period-picker { width: 350px; max-width: 100%; height: 32px; }
 .topbar .page-header-filters .ant-picker-input > input { font-size: 11px; }
-.topbar .page-header-filters .brand-unit-filter { display: flex; align-items: center; gap: 8px; min-width: 0; width: auto; }
-.topbar .page-header-filters .brand-unit-filter .ant-select { width: 190px; height: 32px; font-size: 11px; }
-.topbar .page-header-filters .brand-manage-profiles { align-self: center; width: auto; height: 32px; margin: 0; font-size: 11px; }
+.topbar .page-header-filters .brand-unit-filter { display: flex; align-items: flex-start; flex-direction: column; gap: 4px; min-width: 0; width: auto; }
+.topbar .page-header-filters .brand-unit-filter .ant-select { width: 170px; height: 32px; font-size: 11px; }
+.topbar .page-header-filters .brand-manage-profiles { align-self: flex-end; width: auto; height: 32px; margin: 0; font-size: 11px; }
+.app-shell .topbar .page-header-filters .periodControls,
+.app-shell .topbar .page-header-filters .brand-unit-filter { display: grid; grid-template-rows: 15px 32px; align-items: start; align-content: start; gap: 4px; }
+.app-shell .topbar .page-header-filters .filter-period-label,
+.app-shell .topbar .page-header-filters .brand-unit-filter > label { display: block; height: 15px; margin: 0; padding: 0; font-size: 10px; font-weight: 500; line-height: 15px; color: var(--text-secondary); }
+@media (min-width: 1501px) {
+  .topbar:has(.page-header-filters:not(:empty)) .header-account { align-self: flex-end; margin-bottom: -2px; }
+}
 @media (max-width: 1500px) {
   .topbar .page-header-filters { flex-basis: 100%; }
 }
@@ -20,7 +27,11 @@
   .topbar:has(.page-header-filters:not(:empty)) .topbar-content { padding-block: 10px; }
   .topbar .page-header-filters .brand-filters { gap: 8px; }
   .topbar .page-header-filters .periodControls { width: 100%; flex-wrap: wrap; gap: 4px 8px; }
-  .topbar .page-header-filters .analysis-period-picker { flex: 1 1 280px; width: 100%; min-width: 0; }
+  .topbar .page-header-filters .analysis-period-picker { flex: none; width: 100%; min-width: 0; }
   .topbar .page-header-filters .brand-unit-filter { flex: 1 1 180px; }
-  .topbar .page-header-filters .brand-unit-filter .ant-select { flex: 1; width: auto; min-width: 0; }
+  .topbar .page-header-filters .brand-unit-filter .ant-select { flex: none; width: 100%; min-width: 0; }
 }
+
+.topbar .topbar-identity{padding-left:var(--page-space)}
+.app-shell .topbar .brand-filters .brand-filter-field{display:grid!important;grid-template-rows:15px 32px;gap:4px!important;align-self:start;align-items:start;margin:0!important;padding:0}
+.app-shell .topbar .brand-filters .brand-filter-label{display:block!important;box-sizing:border-box;height:15px;margin:0!important;padding:0;font-family:inherit!important;font-size:10px!important;font-weight:500!important;line-height:15px!important;letter-spacing:normal;color:var(--text-secondary)}

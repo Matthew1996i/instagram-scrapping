@@ -1,0 +1,3 @@
+.info-tooltip-trigger { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--text-secondary); cursor: pointer; }
+.info-tooltip-trigger:hover { background: var(--surface-tertiary); }
+.info-tooltip-trigger:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }

@@ -18,7 +18,7 @@ export function DataTable<T extends object>({ rows, columns, rowKey, emptyText, 
     Table: { headerBg: '#f8f9f9', headerColor: '#5f6670', rowHoverBg: '#f5f6f7', cellPaddingBlockSM: 6, cellPaddingInlineSM: 12 },
     Button: { contentFontSize: 11, contentFontSizeSM: 11 },
   } }}><div className="profiles-table data-table">
-    <Table<T> rowKey={rowKey} size="small" columns={columns} dataSource={rows.slice((currentPage - 1) * pageSize, currentPage * pageSize)} components={components} onRow={onRow} scroll={{ x: scrollWidth, y: '100%' }}
+    <Table<T> rowKey={rowKey} size="small" tableLayout="fixed" columns={columns} dataSource={rows.slice((currentPage - 1) * pageSize, currentPage * pageSize)} components={components} onRow={onRow} scroll={{ x: scrollWidth, y: '100%' }}
       locale={{ emptyText }} pagination={false} />
     {rows.length > 0 && <footer className="data-table-footer" aria-label="Paginação da tabela"><Pagination size="small" total={rows.length} current={currentPage} pageSize={pageSize}
       showSizeChanger pageSizeOptions={[5, 10, 20, 50]} showTotal={(total, range) => `${range[0]}–${range[1]} de ${total} ${rowLabel}`}

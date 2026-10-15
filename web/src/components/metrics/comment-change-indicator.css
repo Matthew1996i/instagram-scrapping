@@ -1,0 +1,6 @@
+.comment-chart-total { display: grid; justify-items: end; gap: 4px; }
+.comment-change { display: flex; align-items: center; gap: 4px; font-size: 10px; line-height: 14px; }
+.comment-change b { font-weight: 600; }
+.comment-change-gain { color: var(--positive); }
+.comment-change-loss { color: var(--negative); }
+.comment-change-neutral { color: var(--text-secondary); font-size: 10px; }

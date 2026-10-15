@@ -38,3 +38,7 @@
 .data-table .table-action.ant-btn:not(.ant-btn-dangerous) { color: var(--text-secondary); }
 .data-table .workspace-row-actions, .data-table .table-actions { display: flex; align-items: center; gap: 6px; }
 .data-table .table-action.ant-btn:focus-visible { outline: 1px solid var(--text-muted); outline-offset: 1px; }
+.data-table .table-actions-column { width: 88px!important; min-width: 88px; max-width: 88px!important; text-align: right; white-space: nowrap; }
+
+/* Ant Table forces a vertical scrollbar when scroll.y is set; show it only on overflow. */
+.data-table .ant-table-body{overflow:auto!important}

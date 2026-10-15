@@ -43,3 +43,8 @@
 }
 .app-shell .sidebar-account-panel .sidebar-logout-action:hover { background: var(--nav-surface); color: #fff; }
 .app-shell .app-navigation :is(a, button):focus-visible { outline: 2px solid #a6c0ff; outline-offset: 2px; }
+
+.app-shell .sidebar-account{margin:8px;padding:0;border:1px solid var(--nav-border);border-radius:8px;background:var(--nav-surface);overflow:hidden}
+.app-shell .sidebar-account-panel>.sidebar-workspace-switcher{width:100%;margin:0;padding:10px 8px;border-radius:7px}
+.app-shell .sidebar-workspace-switcher:hover{background:var(--nav-active)}
+.app-shell.sidebar-collapsed .sidebar-account-panel>.sidebar-workspace-switcher{display:grid;place-items:center;width:100%;min-height:36px;margin:0;padding:8px;gap:0}

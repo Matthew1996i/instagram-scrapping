@@ -8,7 +8,7 @@ export default function BrandLoading() {
   const today = dayjs().tz('America/Sao_Paulo').startOf('day');
   return <AppShell heading={<div className="home-topbar-heading"><h1>Minha marca</h1><p>Percepção, interesse e problemas que precisam da sua atenção.</p></div>}>
     <div className="shell profileShell brandShell"><div className="brand-dashboard">
-      <PageHeaderFilters><BrandFilters range={[today.subtract(6, 'day'), today]} unit="" usernames={[]} disabled /></PageHeaderFilters><BrandSkeleton />
+      <PageHeaderFilters><BrandFilters range={[today.subtract(6, 'day'), today]} configurations={[]} disabled /></PageHeaderFilters><BrandSkeleton />
     </div></div>
   </AppShell>;
 }

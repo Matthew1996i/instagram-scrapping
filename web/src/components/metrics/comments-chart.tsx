@@ -5,15 +5,16 @@ import { Area, AreaChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, X
 import type { PeriodAnalysis } from '@/services/profiles/profiles.types';
 import { commentPoints } from './comment-points';
 import { number } from '@/shared/format';
+import { CommentChangeIndicator } from './comment-change-indicator';
 
-export const CommentsChart = ({ comments, range, analysis }: { comments: Array<{ id: string; createdAt: string }>; range: [Dayjs, Dayjs]; analysis?: PeriodAnalysis }) => {
+export const CommentsChart = ({ comments, range, analysis, previousTotal }: { comments: Array<{ id: string; createdAt: string }>; range: [Dayjs, Dayjs]; analysis?: PeriodAnalysis; previousTotal?: number }) => {
   const [hidden, setHidden] = useState<string[]>([]);
   const toggle = (key: string) => setHidden(previous => previous.includes(key) ? previous.filter(item => item !== key) : [...previous, key]);
   const classifications = analysis?.status === 'completed' ? analysis.comments : undefined;
   const points = useMemo(() => commentPoints(comments, range[0], range[1], classifications), [comments, range, classifications]);
   const total = points.reduce((sum, point) => sum + point.comments, 0);
   return <section className="card chartCard comments-trend-chart" aria-label="Comentários do público por dia">
-    <div className="chart-heading"><div className="followersChartSeries"><span />Comentários do público</div><strong>{number(total)}</strong>
+    <div className="chart-heading"><div className="followersChartSeries">Comentários do público</div><div className="comment-chart-total"><strong>{number(total)}</strong><CommentChangeIndicator current={total} previous={previousTotal} /></div>
       <small>Comentários por dia no período</small></div>
     <div className="chartArea"><ResponsiveContainer width="100%" height="100%"><AreaChart data={points} margin={{ top: 12, right: 12, left: 0, bottom: 4 }}>
       <CartesianGrid stroke="#ececea" strokeDasharray="3 5" vertical={false} />

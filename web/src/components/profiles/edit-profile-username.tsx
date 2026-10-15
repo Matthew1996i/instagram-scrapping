@@ -4,7 +4,8 @@ import { usePermission } from '@/components/layout/workspace-provider';
 import { useOperationError } from '@/components/layout/use-operation-error';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
-import { Input, Popconfirm, Alert, ConfigProvider } from 'antd';
+import { useAppMutation } from '@/core/query/use-app-query';
+import { Input, Popconfirm, ConfigProvider } from 'antd';
 import { Pencil } from 'lucide-react';
 import { editProfileUsername } from '@/services/profiles/profiles.actions';
 export const EditProfileUsername = ({ username, handle }: { username: string; handle: string }) => {
@@ -12,16 +13,18 @@ export const EditProfileUsername = ({ username, handle }: { username: string; ha
   const allowed = usePermission('profiles:update', username);
   const router = useRouter();
   const [current, setCurrent] = useState(handle), [draft, setDraft] = useState(handle);
-  const [open, setOpen] = useState(false), [saving, setSaving] = useState(false), [error, setError] = useState('');
-  useOperationError(error);
+  const [open, setOpen] = useState(false), [error, setError] = useState('');
+  const mutation = useAppMutation('profiles', (value: string) => editProfileUsername(username, value), ['profiles', 'brand', 'posts']);
+  const saving = mutation.isPending;
+  useOperationError(error || mutation.error?.message);
   const save = async () => {
     const value = draft.trim().replace(/^@/, '').toLowerCase();
     if (!/^[a-z0-9._]{1,30}$/.test(value)) { setError('Informe um usuário válido do Instagram.'); return; }
-    setSaving(true); setError('');
-    try { const result = await editProfileUsername(username, value);
+    setError('');
+    try { const result = await mutation.mutateAsync(value);
       if (!result.ok) { setError(result.error); return; }
       setCurrent(result.instagram_username); message.success("Usuário atualizado."); setOpen(false); router.refresh(); }
-    catch { setError('Não foi possível salvar o usuário.'); } finally { setSaving(false); }
+    catch { setError('Não foi possível salvar o usuário.'); }
   };
   if (!allowed) return <small>@{current}</small>;
   return <ConfigProvider theme={{ token: { borderRadius: 8 } }}>

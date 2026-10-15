@@ -4,28 +4,23 @@ import { useOperationError } from '@/components/layout/use-operation-error';
 
 import { Plus } from 'lucide-react';
 import { useRouter } from 'next/navigation';
-import { useState, useTransition, type FormEvent } from 'react';
+import type { FormEvent } from 'react';
+import { useAppMutation } from '@/core/query/use-app-query';
 import { register } from '@/app/actions';
-import { Button, Input, Alert } from 'antd';
+import { Button, Input } from 'antd';
 
 export function AddProfileForm({ onAdded, onCancel }: { onAdded?: () => void; onCancel?: () => void } = {}) {
   const { message } = App.useApp();
   const router = useRouter();
-  const [pending, startTransition] = useTransition();
-  const [error, setError] = useState('');
-  useOperationError(error);
-
-  function submit(event: FormEvent<HTMLFormElement>) {
+  const mutation = useAppMutation('profiles', register, ['profiles', 'brand', 'posts']);
+  const pending = mutation.isPending;
+  useOperationError(mutation.error?.message);
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const form = event.currentTarget;
-    const data = new FormData(form);
-    setError('');
-    startTransition(async () => {
-      try { await register(data); message.success("Perfil adicionado."); form.reset(); router.refresh(); onAdded?.(); }
-      catch (cause) { setError(cause instanceof Error ? cause.message : 'Não foi possível adicionar o perfil.'); }
-    });
-  }
-
+    try { await mutation.mutateAsync(new FormData(form)); message.success('Perfil adicionado.'); form.reset(); router.refresh(); onAdded?.(); }
+    catch { /* The mutation error is displayed by useOperationError. */ }
+  };
   return <form onSubmit={submit} autoComplete="off" style={{ paddingTop: 12 }}>
     <p style={{ margin: '0 0 20px', color: 'var(--text-secondary)', fontSize: 13 }}>Adicione uma conta pública para acompanhar suas publicações e métricas.</p>
     <label htmlFor="new-instagram-profile" style={{ display: 'block', marginBottom: 8, fontSize: 12, fontWeight: 500 }}>Usuário do Instagram</label>

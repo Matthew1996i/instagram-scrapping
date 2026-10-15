@@ -1,12 +1,13 @@
 import { PageFrame as AppShell } from '@/components/layout/page-frame';
 import { notFound } from 'next/navigation';
-import { MetricsTimeline } from '@/components/metrics/metrics-timeline';
+import { ProfileMetrics } from '@/components/profiles/profile-metrics';
 import { OpenInstagramProfile } from '@/components/profiles/open-instagram-profile';
 import { getProfileMetadata } from '@/services/profiles/profiles.service';
 import { apiAssetUrl } from '@/shared/image-url';
 import { ProfileAvatar } from '@/components/profiles/profile-avatar';
 import { EditProfileUsername } from '@/components/profiles/edit-profile-username';
 import { VerifiedBadge } from '@/components/profiles/verified-badge';
+import { serverQuery } from '@/core/query/server-query';
 
 export const dynamic = 'force-dynamic';
 
@@ -17,7 +18,7 @@ export const generateMetadata = async ({ params }: { params: Promise<{ username:
 
 export default async function ProfilePage({ params }: { params: Promise<{ username: string }> }) {
   const { username } = await params;
-  const detail = await getProfileMetadata(username).catch(() => null);
+  const detail = await serverQuery('profiles', ['metadata', username], () => getProfileMetadata(username)).catch(() => null);
   if (!detail) notFound();
   const snapshot = detail.snapshot;
   const handle = detail.registration.instagram_username || username;
@@ -32,7 +33,7 @@ export default async function ProfilePage({ params }: { params: Promise<{ userna
     </div>;
   return <AppShell heading={heading}><div className="shell profileShell profile-dashboard">
     <div className="profileContent">
-      <section aria-label="Evolução da audiência"><MetricsTimeline history={detail.history} username={username} refreshKey={Date.now()} source={process.env.API_READ_ONLY === 'true' ? 'production' : 'local'} /></section>
+      <section aria-label="Evolução da audiência"><ProfileMetrics initialDetail={detail} username={username} source={process.env.API_READ_ONLY === 'true' ? 'production' : 'local'} /></section>
     </div>
   </div></AppShell>;
 }

@@ -1,0 +1,9 @@
+.follower-change-indicators { display: flex; gap: 16px; flex: none; }
+.follower-change-indicators > div { display: flex; gap: 6px; align-items: center; }
+.follower-change-indicators b { font-size: 20px; line-height: 24px; color: inherit; }
+.follower-change-indicators small { display: inline-flex; align-items: center; gap: 4px; color: inherit; font-size: 10px; }
+.follower-change-gain { color: var(--positive); }
+.follower-change-loss { color: var(--negative); }
+.follower-change-indicators .follower-comparison-gain { color: var(--positive); }
+.follower-change-indicators .follower-comparison-loss { color: var(--negative); }
+.follower-change-indicators .follower-comparison-neutral { color: var(--text-secondary); }
