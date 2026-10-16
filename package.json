@@ -2,15 +2,17 @@
   "name": "instagram-services",
   "private": true,
   "scripts": {
-    "build": "npm --prefix iam run build && npm --prefix api run build && npm --prefix scraper run build",
+    "build": "npm --prefix iam run build && npm --prefix instagram-official run build && npm --prefix api run build && npm --prefix scraper run build",
     "dev": "npm --prefix api run dev",
     "dev:scraper": "npm --prefix scraper run dev",
     "dev:local": "node scripts/dev-local.cjs api",
     "dev:local:scraper": "node scripts/dev-local.cjs scraper",
-    "dev:web": "npm --prefix web run dev:local",
+    "dev:web": "node scripts/dev-local.cjs web",
     "dev:local:iam": "node scripts/dev-local.cjs iam",
     "dev:mail": "node scripts/dev-mail.cjs",
-    "test": "npm --prefix iam test && npm --prefix api test && npm --prefix scraper test",
-    "docker:up": "sh scripts/docker-up.sh"
+    "test": "npm --prefix iam test && npm --prefix instagram-official test && npm --prefix api test && npm --prefix scraper test",
+    "docker:up": "sh scripts/docker-up.sh",
+    "dev:local:official": "node scripts/dev-local.cjs official",
+    "dev:local:certificates": "node scripts/dev-local-https.cjs"
   }
 }

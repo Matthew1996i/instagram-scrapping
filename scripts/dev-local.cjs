@@ -5,7 +5,7 @@ const { parse } = require('../api/node_modules/dotenv');
 
 const root = resolve(__dirname, '..');
 const mode = process.argv[2];
-if (!['api', 'web', 'scraper', 'iam'].includes(mode)) throw new Error('Usage: node scripts/dev-local.cjs api|web|scraper|iam');
+if (!['api', 'web', 'scraper', 'iam', 'official'].includes(mode)) throw new Error('Usage: node scripts/dev-local.cjs api|web|scraper|iam|official');
 const config = parse(readFileSync(resolve(root, '.env')));
 const env = { ...process.env, ...config };
 if (mode !== 'web') env.KAFKA_BROKERS = process.env.KAFKA_BROKERS || '127.0.0.1:9094';
@@ -19,6 +19,11 @@ if (mode !== 'web') {
   env.MONGODB_URI = `mongodb://instagram:${encodeURIComponent(config.MONGO_PASSWORD)}@127.0.0.1:27017/instagram?authSource=admin`;
   env.MONGODB_DATABASE = 'instagram';
   env.IAM_SERVICE_KEY = env.IAM_SERVICE_KEY || env.API_KEY;
+  if (mode === 'official') {
+    env.OFFICIAL_MONGODB_URI = `mongodb://instagram:${encodeURIComponent(config.MONGO_PASSWORD)}@127.0.0.1:27017/instagram_official?authSource=admin`;
+    env.OFFICIAL_CAPTURE_DATABASE = 'instagram';
+    env.OFFICIAL_HOST = '127.0.0.1'; env.OFFICIAL_PORT = '3006'; env.IAM_URL = 'http://127.0.0.1:3005';
+  }
   if (mode === 'iam') {
     env.IAM_MONGODB_URI = `mongodb://instagram:${encodeURIComponent(config.MONGO_PASSWORD)}@127.0.0.1:27017/instagram_iam?authSource=admin`;
     env.IAM_MONGODB_DATABASE = 'instagram_iam';
@@ -61,11 +66,16 @@ if (mode !== 'web') {
   env.NEXT_PUBLIC_INSTAGRAM_API_URL = env.INSTAGRAM_API_URL;
   // The UI receives only its API configuration, never database, broker or scraper credentials.
   for (const key of Object.keys(env)) {
-    if (/^(?:MONGO|REGISTRATION_MONGO|API_MONGO|REDIS|KAFKA|EMAIL|SMTP_|SENHA|TOR_|SESSION_|CAPTURE_|JEV_KEY_ENCRYPTION_SECRET|TYPESAFE_API_KEY)/.test(key)) delete env[key];
+    if (/^(?:MONGO|REGISTRATION_MONGO|API_MONGO|REDIS|KAFKA|EMAIL|SMTP_|SENHA|TOR_|SESSION_|CAPTURE_|JEV_KEY_ENCRYPTION_SECRET|TYPESAFE_API_KEY|META_|OFFICIAL_)/.test(key)) delete env[key];
   }
 }
+if (mode !== 'official') for (const key of Object.keys(env)) if (/^(?:META_|OFFICIAL_TOKEN_|OFFICIAL_MONGODB|OFFICIAL_CAPTURE_)/.test(key)) delete env[key];
+const commandArguments = ['run', mode === 'web' ? 'dev:turbopack' : 'dev'];
+if (mode === 'web' && env.LINCE_LOCAL_HTTPS === 'true') commandArguments.push('--', '--experimental-https',
+  '--experimental-https-key', resolve(root, 'data/local-https/localhost.key'),
+  '--experimental-https-cert', resolve(root, 'data/local-https/localhost.pem'), '--hostname', 'localhost');
 const child = spawn('npm',
-  ['run', mode === 'web' ? 'dev:turbopack' : 'dev'], { cwd: resolve(root, mode),
+  commandArguments, { cwd: resolve(root, mode === 'official' ? 'instagram-official' : mode),
   env, stdio: 'inherit' });
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => child.kill(signal));
 child.on('exit', code => { process.exitCode = code ?? 1; });
