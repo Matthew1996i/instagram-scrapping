@@ -12,6 +12,7 @@ import { ReadDatabaseService } from './read-database.service';
 import { MonitoringReadService } from './monitoring-read.service';
 import { validateShortcode, validateUsername } from './config';
 import { postPageOptions } from './profile-post-page';
+import { officialProfile } from './official-profile';
 
 @Controller()
 export class AppController {
@@ -121,13 +122,22 @@ export class AppController {
   monitoredAccounts(@Req() request: IdentityRequest, @Headers('x-api-key') key?:string) {this.authorize(key);return this.monitoring.accounts(request.identity.workspace);}
 
   @Get('registered-profiles')
-  registeredProfiles(@Req() request: IdentityRequest, @Headers('x-api-key') key?: string) { this.authorize(key); return this.monitoring.registeredProfiles(request.identity.workspace); }
+  async registeredProfiles(@Req() request: IdentityRequest, @Headers('x-api-key') key?: string) {
+    this.authorize(key);
+    const profiles = await this.monitoring.registeredProfiles(request.identity.workspace);
+    return profiles;
+  }
 
   @Get('registered-profiles/:username')
   registeredProfile(@Req() request: IdentityRequest, @Param('username') username: string, @Headers('x-api-key') key?: string,
     @Query('view') view?: string, @Query('page') page?: string, @Query('limit') limit?: string,
     @Query('type') type?: string) {
-    this.authorize(key); return this.monitoring.registeredProfile(username, view === 'summary' || view === 'metadata', postPageOptions(page, limit, type), view !== 'metadata', request.identity.workspace);
+    this.authorize(key); return this.refreshRegisteredProfile(request, username, view, page, limit, type);
+  }
+  private async refreshRegisteredProfile(request: IdentityRequest, username: string, view?: string, page?: string, limit?: string, type?: string) {
+    const options = postPageOptions(page, limit, type);
+    if (process.env.OFFICIAL_SERVICE_KEY) await officialProfile(request, validateUsername(username), true).catch(() => undefined);
+    return this.monitoring.registeredProfile(username, view === 'summary' || view === 'metadata', options, view !== 'metadata', request.identity.workspace);
   }
   @Get('registered-profiles/:username/audience')
   async registeredProfileAudience(@Param('username') username: string, @Headers('x-api-key') key?: string,

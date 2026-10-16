@@ -89,7 +89,7 @@ export async function analyzePeriod(database: ReadDatabaseService, username: str
   }
 }
 
-async function processEvidence(key: string, evidence: Awaited<ReturnType<typeof periodEvidence>>, result: PeriodAnalysis,
+export async function processEvidence(key: string, evidence: Awaited<ReturnType<typeof periodEvidence>>, result: PeriodAnalysis,
   store: Collection<Document> | undefined, scope: string) {
   result.comments = await classifiedComments(evidence.comments, `${scope}:${JSON.stringify(evidence.profileContext)}`, async (pending, cached, save) => {
     const plan = classificationPlan(pending, cached, evidence.profileContext);

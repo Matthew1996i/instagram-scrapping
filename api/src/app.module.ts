@@ -1,3 +1,5 @@
+import { MonitoringLiveController } from './monitoring-live.controller';
+import { MonitoringLiveService } from './monitoring-live.service';
 import { Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { IdentityGuard } from './identity.guard';
@@ -13,9 +15,11 @@ import { WorkspaceSubscriptionCleanupService } from './workspace-subscription-cl
 import { ImagesController } from './images.controller';
 import { SettingsController } from './settings.controller';
 import { BrandController } from './brand.controller';
+import { ConnectionsController } from './connections.controller';
+import { OfficialLookupController } from './official-lookup.controller';
 @Module({
-  controllers: [AppController, RegistrationsController, ImagesController, SettingsController, BrandController],
-  providers: [ReadDatabaseService, RegistrationDatabaseService, ProfileEventsService, ProfileSubscriptionsService, WorkspaceSubscriptionCleanupService, IdentityGuard,
+  controllers: [MonitoringLiveController, AppController, RegistrationsController, ImagesController, SettingsController, BrandController, ConnectionsController, OfficialLookupController],
+  providers: [MonitoringLiveService, ReadDatabaseService, RegistrationDatabaseService, ProfileEventsService, ProfileSubscriptionsService, WorkspaceSubscriptionCleanupService, IdentityGuard,
     { provide: APP_GUARD, useClass: RateLimitGuard },
     { provide: APP_GUARD, useExisting: IdentityGuard }, {
     provide: MonitoringReadService,

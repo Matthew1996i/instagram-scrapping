@@ -1,4 +1,6 @@
 export const permissions = {
+  'connections:read': 'Consultar conexões do Instagram', 'connections:create': 'Conectar contas do Instagram',
+  'connections:update': 'Reconectar contas do Instagram', 'connections:delete': 'Desconectar contas do Instagram',
   'configuration:workspace:update': 'Editar nome do workspace',
   'profiles:view': 'Consultar perfis e métricas', 'profiles:create': 'Cadastrar perfis',
   'profiles:update': 'Editar perfis', 'profiles:delete': 'Excluir perfis',

@@ -56,12 +56,34 @@ export class IdentityGuard implements CanActivate {
   }
   private async authorizeResource(request: IdentityRequest) {
     const route = request.route?.path || '', identity = request.identity, workspace = identity.workspace;
+    if (route === '/instagram-official/connected-profiles') {
+      if (!workspace.grants.some(grant => grant.permissions.includes('profiles:view')))
+        throw new ForbiddenException('Sem permissão para consultar perfis.');
+      return;
+    }
+    if (route.startsWith('/instagram-official/')) {
+      const username = validateUsername(typeof request.query.username === 'string' ? request.query.username.trim().replace(/^@/, '').toLowerCase() : '');
+      if (['/instagram-official/profile', '/instagram-official/media', '/instagram-official/insights', '/instagram-official/demographics', '/instagram-official/comments', '/instagram-official/comment-sentiment', '/instagram-official/stories', '/instagram-official/story-media'].includes(route) ? !hasPermission(workspace, 'profiles:view', username)
+        : !hasPermission(workspace, 'profiles:create', username) && !(route.endsWith('/avatar') && hasPermission(workspace, 'profiles:view', username))) throw new ForbiddenException('Sem permissão para pesquisar perfis.');
+      return;
+    }
+    if (route.startsWith('/connections/instagram')) {
+      const actions = route.endsWith('/callback') ? ['create', 'update'] : [request.method === 'GET' ? 'read'
+        : request.method === 'DELETE' ? 'delete' : route.endsWith('/reconnect') ? 'update' : 'create'];
+      if (!workspace.grants.some(grant => grant.profiles === null && actions.some(action => grant.permissions.includes(`connections:${action}` as Permission))))
+        throw new ForbiddenException('Sem permissão para esta ação nas conexões.');
+      return;
+    }
     if (request.params.username) {
       const permission: Permission = request.method === 'DELETE' ? 'profiles:delete' : request.method === 'PATCH' ? 'profiles:update'
         : request.method === 'POST' ? 'analysis:run' : 'profiles:view';
       return this.requireProfile(identity, request.params.username, permission);
     }
     if (request.params.shortcode) return this.requirePost(identity, request.params.shortcode);
+    if (route === '/monitoring/live' || route === '/monitoring/authorization') {
+      if (!workspace.grants.some(grant => grant.permissions.includes('profiles:view'))) throw new ForbiddenException('Sem permissão para consultar perfis.');
+      return;
+    }
     if (route === '/registered-profiles') {
       if (request.method === 'POST' && typeof request.body?.username === 'string') {
         const username = validateUsername(request.body.username.trim().replace(/^@/, '').toLowerCase());

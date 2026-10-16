@@ -1,4 +1,5 @@
 import { accessFilter, canReadLegacyProfile, legacyProfileAccessFilter, profileRegistrationView, visibleProfileUsernames, type WorkspaceAccess } from './workspace-access';
+import { monitoringAvatars } from './monitoring-avatars';
 import { readOnlyMode } from './read-only-mode';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import type { Document } from 'mongodb';
@@ -33,7 +34,7 @@ type CommentRow = Document & { _id: string; shortcode: string; sourceKeys: strin
 @Injectable()
 export class MonitoringReadService {
   private readonly responseCache: ReadResponseCache;
-  constructor(protected readonly database: DatabaseReader, cacheStore?: RegistrationDatabaseService) {
+  constructor(protected readonly database: DatabaseReader, private readonly cacheStore?: RegistrationDatabaseService) {
     this.responseCache = new ReadResponseCache(60000, 100, Date.now,
       cacheStore ? () => cacheStore.database.collection('dashboard_read_cache') : undefined);
   }
@@ -73,6 +74,7 @@ export class MonitoringReadService {
     const byUsername = new Map(snapshots.map(snapshot => [snapshot.username, snapshot]));
     const accountsByUsername = new Map(accounts.map(account => [account.username, account]));
     const analysisById = new Map(analyses.map(analysis => [analysis._id, analysis]));
+    const avatars = await monitoringAvatars(this.cacheStore?.database, registrations.map(profile => profile.username));
     return registrations.map((profile, index) => {
       const snapshot = byUsername.get(profile.username);
       const metric = latestMetrics[index];
@@ -80,7 +82,7 @@ export class MonitoringReadService {
       const current = metric && (!snapshot?.fetchedAt || metric.capturedAt >= snapshot.fetchedAt) ? metric : null;
       return { ...profile, analysis: analysisById.get(`instagram:${profile.username}`) ?? null, snapshot: snapshot ? { ...snapshot,
         fullName: snapshot.fullName ?? account?.fullName ?? null,
-        imageUrl: snapshot.imageUrl ?? account?.profilePictureUrl ?? null,
+        imageUrl: avatars.get(profile.username) || snapshot.imageUrl || account?.profilePictureUrl || null,
         isPrivate: snapshot.isPrivate ?? account?.isPrivate ?? null,
         isVerified: snapshot.isVerified ?? account?.isVerified ?? null,
         counts: {
@@ -88,7 +90,7 @@ export class MonitoringReadService {
         following: current?.following ?? snapshot.counts?.following ?? metric?.following ?? null,
         posts: current?.posts ?? snapshot.counts?.posts ?? metric?.posts ?? postMetrics[index]?.posts ?? null,
       } } : metric ? { username: profile.username, fetchedAt: metric.capturedAt,
-        fullName: account?.fullName ?? null, imageUrl: account?.profilePictureUrl ?? null,
+        fullName: account?.fullName ?? null, imageUrl: avatars.get(profile.username) || account?.profilePictureUrl || null,
         isPrivate: account?.isPrivate ?? null, isVerified: account?.isVerified ?? null,
         counts: { followers: metric.followers, following: metric.following, posts: metric.posts } } : null };
     });

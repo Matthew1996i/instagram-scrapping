@@ -11,3 +11,9 @@ test('persisted thumbnails support Mongo binary and buffers across server restar
   assert.equal(avatarBytes({ ...avatar, width: 640 }), null);
   assert.equal(avatarBytes({ ...avatar, body: Buffer.alloc(256 * 1024 + 1) }), null);
 });
+test('avatar validity is independent of a rotating CDN URL and rejects expired timestamps', async () => {
+  const { avatarFresh } = await import('../src/profile-avatar-cache');
+  assert.equal(avatarFresh({ ...avatar, expiresAt: new Date(1001) }, 1000), true);
+  assert.equal(avatarFresh({ ...avatar, expiresAt: new Date(1000) }, 1000), false);
+  assert.equal(avatarFresh({ ...avatar, expiresAt: new Date('invalid') }, 1000), false);
+});

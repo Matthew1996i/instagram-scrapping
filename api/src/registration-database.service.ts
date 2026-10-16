@@ -14,6 +14,7 @@ export class RegistrationDatabaseService implements OnModuleInit, OnApplicationS
     this.client = await new MongoClient(uri, { maxPoolSize: 5, serverSelectionTimeoutMS: 5000 }).connect();
     this.database = this.client.db(process.env.MONGODB_DATABASE || 'instagram');
     await this.database.collection('http_rate_limits').createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+    await this.database.collection('media_image_cache').createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
     await this.database.collection('registered_profiles').createIndex({ owner_id: 1, username: 1 });
     await this.database.collection('profile_subscriptions').createIndex({ workspace_id: 1, username: 1 }, { unique: true });
     await this.database.collection('profile_subscriptions').createIndex({ username: 1, enabled: 1 });
