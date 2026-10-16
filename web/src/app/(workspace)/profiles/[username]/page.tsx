@@ -1,4 +1,6 @@
 import { PageFrame as AppShell } from '@/components/layout/page-frame';
+import { ApiResponseError } from '@/core/api/client';
+import { unstable_rethrow } from 'next/navigation';
 import { notFound } from 'next/navigation';
 import { ProfileMetrics } from '@/components/profiles/profile-metrics';
 import { OpenInstagramProfile } from '@/components/profiles/open-instagram-profile';
@@ -18,7 +20,7 @@ export const generateMetadata = async ({ params }: { params: Promise<{ username:
 
 export default async function ProfilePage({ params }: { params: Promise<{ username: string }> }) {
   const { username } = await params;
-  const detail = await serverQuery('profiles', ['metadata', username], () => getProfileMetadata(username)).catch(() => null);
+  const detail = await serverQuery('profiles', ['metadata', username], () => getProfileMetadata(username)).catch(error => { unstable_rethrow(error); if (error instanceof ApiResponseError && error.status === 404) return null; throw error; });
   if (!detail) notFound();
   const snapshot = detail.snapshot;
   const handle = detail.registration.instagram_username || username;

@@ -1,0 +1,66 @@
+.meta-profile-dashboard{width:100%}
+.meta-metrics-source{display:flex;align-items:center;gap:4px;font-size:11px;color:var(--text-secondary);margin-bottom:var(--dashboard-gap)}
+.meta-insights-access{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:var(--dashboard-gap)}
+.meta-insights-access h3{font-size:13px;margin:0 0 4px}
+.meta-insights-access p{font-size:12px;color:var(--text-secondary);margin:0}
+.meta-profile-dashboard .chart-heading h3{font-size:12px;font-weight:600;margin:0}
+.meta-account-summary{display:flex;flex-direction:column}
+.meta-account-summary h3{font-size:12px;margin:0 0 16px}
+.meta-account-summary dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px 16px;margin:0}
+.meta-account-summary dt{font-size:11px;color:var(--text-secondary)}
+.meta-account-summary dd{font-size:23px;line-height:30px;font-weight:600;margin:4px 0 0}
+.meta-account-summary .audience-note{margin-top:auto;padding-top:16px;color:var(--text-secondary);font-size:10px}
+.meta-performance-row.meta-performance-row{grid-template-columns:24px 52px minmax(140px,1fr) minmax(300px,.8fr);gap:12px}
+.meta-publication-thumb{width:52px;height:52px;border-radius:6px;overflow:hidden;background:var(--surface-secondary)}
+.meta-publication-thumb .ant-image,.meta-publication-thumb .ant-image-img{width:52px;height:52px;object-fit:cover}
+.meta-performance-row .performance-metrics{grid-template-columns:repeat(3,minmax(0,1fr))}
+@media(max-width:700px){.meta-insights-access{align-items:flex-start;flex-direction:column}.meta-performance-row.meta-performance-row{grid-template-columns:20px 48px minmax(0,1fr)}.meta-performance-row .performance-metrics{grid-column:2/-1}.meta-account-summary dl{gap:16px}}
+
+.follower-growth-indicators{display:flex;gap:24px;align-items:flex-start;margin:12px 0 8px}
+.follower-growth-indicators>div{display:flex;flex-direction:column;gap:4px}
+.follower-growth-indicators span{font-size:10px;color:var(--text-secondary)}
+.follower-growth-indicators strong{display:flex;align-items:center;gap:4px;font-size:20px;font-weight:600;line-height:24px}
+.follower-growth-indicators small{display:flex;align-items:center;gap:4px;font-size:10px}
+.growth-tone-positive{color:var(--positive)}
+.growth-tone-negative{color:var(--negative)}
+.growth-tone-neutral{color:var(--text-secondary)}
+
+.follower-growth-indicators span{display:flex;align-items:center;gap:4px}
+
+.followers-growth-header{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;padding-right:22px}
+.followers-growth-header h3{margin:0;font-size:12px;white-space:nowrap;padding-right:0!important}
+.followers-growth-header .follower-growth-indicators{margin:0;gap:16px}
+.followers-growth-header .follower-growth-indicators strong{font-size:18px;line-height:22px}
+.followers-growth-header .follower-growth-indicators span{font-size:9px}
+.expanded-chart-modal .followers-growth-header>h3{visibility:hidden}
+@media(max-width:700px){.followers-growth-header{flex-wrap:wrap}.followers-growth-header .follower-growth-indicators{margin-left:auto}}
+
+.followers-growth-header .follower-growth-indicators>div{gap:2px}
+.followers-growth-header .follower-growth-indicators span{height:18px;line-height:18px;white-space:nowrap}
+.followers-growth-header .follower-growth-indicators strong{height:24px;line-height:24px;font-size:20px}
+.followers-growth-header .follower-growth-indicators .demographic-info{height:14px;width:14px}
+.followers-growth-header .follower-growth-indicators .demographic-info svg{width:11px;height:11px}
+.followers-growth-header .follower-growth-indicators strong>svg{width:16px;height:16px}
+
+.meta-profile-dashboard .dashboard-overview{grid-template-columns:repeat(3,minmax(0,1fr))}
+@media(max-width:700px){.meta-profile-dashboard .dashboard-overview{grid-template-columns:minmax(0,1fr)}}
+
+.meta-performance-overview{margin-bottom:var(--dashboard-gap)}
+.meta-overview-heading{display:flex;align-items:center;gap:6px;margin-bottom:12px}
+.meta-overview-heading>svg{color:var(--accent)}
+.meta-overview-heading h3{font-size:13px;font-weight:600;margin:0}
+.meta-overview-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.meta-overview-metric{background:var(--surface-secondary);border-radius:6px;padding:10px 12px;min-width:0}
+.meta-overview-metric>span{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;color:var(--text-secondary)}
+.meta-overview-metric>strong{display:block;font-size:21px;line-height:26px;font-weight:600;margin-top:6px}
+@media(max-width:1100px){.meta-profile-dashboard .dashboard-overview{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:700px){.meta-overview-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.meta-profile-dashboard .dashboard-overview{grid-template-columns:minmax(0,1fr)}}
+@media(min-width:1100px){
+  .meta-overview-grid{grid-template-columns:repeat(12,minmax(0,1fr))}
+  .meta-overview-metric{grid-column:span 3;padding:8px 10px}
+  .meta-overview-metric:nth-last-child(-n+3){grid-column:span 4}
+  .meta-overview-metric>strong{font-size:20px;line-height:24px;margin-top:3px}
+}
+.meta-profile-dashboard .meta-native-comments .dashboard-overview{grid-template-columns:minmax(260px,1fr) minmax(0,2fr)}
+.meta-profile-dashboard .meta-native-comments .dashboard-summary-column{grid-column:auto}
+@media(max-width:1000px){.meta-profile-dashboard .meta-native-comments .dashboard-overview{grid-template-columns:minmax(0,1fr)}}

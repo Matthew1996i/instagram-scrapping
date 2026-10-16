@@ -27,7 +27,7 @@ import './dashboard-density.css';
 type TimelinePoint = ReturnType<typeof timelinePoints>[number];
 
 export const MetricsTimeline = ({ history, username, refreshKey, source = 'local' }: { history: Metric[]; username: string; refreshKey: number; source?: string }) => {
-  const { range, setRange } = useAnalysisFilters(30);
+  const { range, setRange } = useAnalysisFilters(7);
   const { data, error } = useAudienceData(username, range[0].toISOString(), range[1].toISOString(), source);
   const previousRange = previousAnalysisRange(range[0], range[1]);
   const { data: previousData } = useAudienceData(username, previousRange[0].toISOString(), previousRange[1].toISOString(), source);

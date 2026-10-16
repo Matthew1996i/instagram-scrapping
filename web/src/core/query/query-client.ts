@@ -6,7 +6,7 @@ export const createQueryClient = () => new QueryClient({
     mutations: { retry: false, gcTime: 0 },
   },
 });
-export type QueryDomain = 'profiles' | 'brand' | 'posts' | 'workspaces' | 'account' | 'auth' | 'settings';
+export type QueryDomain = 'profiles' | 'brand' | 'posts' | 'workspaces' | 'account' | 'auth' | 'settings' | 'connections';
 export const queryKeys = {
   domain: (scope: string, domain: QueryDomain) => [scope, domain] as const,
   resource: (scope: string, domain: QueryDomain, parts: readonly unknown[]) => [scope, domain, ...parts] as const,

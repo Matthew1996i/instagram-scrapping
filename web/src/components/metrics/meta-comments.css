@@ -1,0 +1,5 @@
+.meta-comments{display:grid;gap:var(--space-3,8px);margin-block:var(--space-3,8px)}
+.meta-native-comments .dashboard-overview{grid-template-columns:minmax(220px,1fr) minmax(0,2fr)}
+.meta-comments-loading{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.meta-comments-loading .card{height:240px}
+.meta-comment-table{padding:14px;min-width:0}
+@media(max-width:1000px){.meta-native-comments .dashboard-overview{grid-template-columns:1fr}}

@@ -54,8 +54,8 @@ export const CommentWordCloud = ({ comments, height = 420 }: { comments: CellCom
       title={<div className="word-modal-heading"><span>Comentários com <strong>“{selected}”</strong></span><small>{matching.length} comentários no período selecionado</small></div>}>
       <div key={selected ?? 'closed'} className="comments-panel-list" onScroll={event => { const list = event.currentTarget; if (list.scrollHeight - list.scrollTop - list.clientHeight < 160 && visibleCount < matching.length) setVisibleCount(count => Math.min(matching.length, count + 30)); }} style={{ maxHeight: '65vh', overflowY: 'auto' }}>
         {matching.slice(0, visibleCount).map(comment => <article className="word-comment" key={comment.id}>
-          <header><span className="word-comment-avatar" aria-hidden="true">{comment.username.slice(0, 1).toUpperCase()}</span><div><strong>@{comment.username}</strong><time>{date(comment.createdAt)}</time></div>
-            <a href={`https://www.instagram.com/p/${encodeURIComponent(comment.shortcode)}/`} target="_blank" rel="noopener noreferrer" aria-label="Abrir publicação no Instagram" title="Abrir publicação no Instagram"><ExternalLink size={15}/></a>
+          <header><span className="word-comment-avatar" aria-hidden="true">{comment.username.slice(0, 1).toUpperCase()}</span><div><strong>{comment.username ? `@${comment.username}` : 'Não informado'}</strong><time>{date(comment.createdAt)}</time></div>
+            {comment.shortcode && <a href={`https://www.instagram.com/p/${encodeURIComponent(comment.shortcode)}/`} target="_blank" rel="noopener noreferrer" aria-label="Abrir publicação no Instagram" title="Abrir publicação no Instagram"><ExternalLink size={15}/></a>}
           </header>
           <p>{comment.text.split(/(\p{L}+)/gu).map((part, index) => wordKey(part) === wordKey(selected ?? '') ? <mark key={index}>{part}</mark> : part)}</p>
         </article>)}

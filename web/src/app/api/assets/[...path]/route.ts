@@ -1,10 +1,11 @@
+import { isImageAssetPath } from '@/core/api/asset-path';
 import { cookies } from 'next/headers';
 import { NextRequest } from 'next/server';
 import { sessionToken } from '@/core/auth/session';
 export async function GET(request: NextRequest, context: { params: Promise<{ path: string[] }> }) {
   const { path } = await context.params;
   const target = `/${path.join('/')}`;
-  if (target !== '/images' && !/^\/profiles\/[a-z0-9._]{1,30}\/avatar$/.test(target)) return new Response(null, { status: 404 });
+  if (!isImageAssetPath(target)) return new Response(null, { status: 404 });
   const token = await sessionToken(), key = process.env.API_KEY;
   if (!token || !key) return new Response(null, { status: 401 });
   try {

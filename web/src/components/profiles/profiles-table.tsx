@@ -7,13 +7,13 @@ import { usePermission } from '@/components/layout/workspace-provider';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useMemo, useState } from 'react';
-import { AppDrawer } from '@/components/drawer/app-drawer';
+import { Button, Modal } from 'antd';
 import { Plus } from 'lucide-react';
 import type { ColumnsType } from 'antd/es/table';
+import type { ConnectionsResult } from '@/services/connections/connections.types';
 import type { Registration } from '@/services/profiles/profiles.types';
 import { date, number } from '@/shared/format';
 import { apiAssetUrl } from '@/shared/image-url';
-import { Button } from '@/components/ui/button';
 import { AddProfileForm } from './add-profile-form';
 import { DeleteProfileButton } from './delete-profile-button';
 import { ProfileAvatar } from './profile-avatar';
@@ -21,12 +21,17 @@ import { VerifiedBadge } from './verified-badge';
 import { analysisChoices } from '@/services/profiles/analysis-choices';
 import { useAppQuery } from '@/core/query/use-app-query';
 import { readProfiles } from '@/services/profiles/profiles.actions';
+import { MonitoringAuthorization } from './monitoring-authorization';
+import { useMonitoringStatus } from './use-monitoring-status';
+import { useMonitoringRefresh } from './use-monitoring-refresh';
 import { useOperationError } from '@/components/layout/use-operation-error';
 
-export function ProfilesTable({ profiles: initialProfiles, readOnly = false }: { profiles: Registration[]; readOnly?: boolean }) {
-  const query = useAppQuery('profiles', ['list'], readProfiles, { initialData: initialProfiles, refetchInterval: 5000, refetchOnWindowFocus: true });
+export function ProfilesTable({ profiles: initialProfiles, connections, readOnly = false }: { profiles: Registration[]; connections?: ConnectionsResult; readOnly?: boolean }) {
+  const query = useAppQuery('profiles', ['list'], readProfiles, { initialData: initialProfiles, staleTime: 30_000, refetchOnMount: false, refetchOnWindowFocus: false });
   const profiles = query.data ?? initialProfiles;
-  useOperationError(query.error?.message);
+  const authorization = useMonitoringStatus(!readOnly);
+  const refresh = useMonitoringRefresh(!readOnly && authorization.data?.authorized === true);
+  useOperationError(query.error?.message || refresh.error || authorization.error?.message);
   const canCreate = usePermission('profiles:create');
   const router = useRouter();
   const [status, setStatus] = useState('all');
@@ -38,7 +43,7 @@ export function ProfilesTable({ profiles: initialProfiles, readOnly = false }: {
   }, [profiles, search, status]);
   const columns: ColumnsType<Registration> = [
     { title: 'Perfil', key: 'profile', width: 320, render: (_, profile) => <Link href={`/profiles/${encodeURIComponent(profile.username)}`} className="table-profile">
-      <span className="avatar"><ProfileAvatar src={profile.snapshot?.imageUrl ? apiAssetUrl(`/profiles/${encodeURIComponent(profile.username)}/avatar`) : null} name={profile.username} /></span>
+      <span className="avatar"><ProfileAvatar src={profile.snapshot?.imageUrl?.startsWith('data:image/webp;base64,') ? profile.snapshot.imageUrl : profile.snapshot?.imageUrl ? apiAssetUrl(`/profiles/${encodeURIComponent(profile.username)}/avatar?version=${encodeURIComponent(profile.snapshot?.fetchedAt || '')}`) : null} name={profile.username} /></span>
       <span><strong>@{profile.instagram_username || profile.username}{profile.snapshot?.isVerified && <VerifiedBadge />}</strong><small>{profile.snapshot?.fullName || 'Aguardando dados iniciais'}</small></span>
     </Link> },
     { title: 'Nicho', key: 'niche', width: 160, render: (_, profile) => {
@@ -58,7 +63,7 @@ export function ProfilesTable({ profiles: initialProfiles, readOnly = false }: {
     <div className="profiles-toolbar"><TableToolbar search={search} onSearch={value => { setSearch(value); }} placeholder="Buscar por usuário ou nome…"
       filter={status} onFilter={value => { setStatus(value); }} filterLabel="Filtrar por monitoramento"
       options={[{ value: 'all', label: 'Todos os perfis' }, { value: 'active', label: 'Monitoramento ativo' }, { value: 'paused', label: 'Monitoramento pausado' }]}
-      action={!readOnly && canCreate ? <Button className="h-9 gap-2 px-3" onClick={() => setAdding(true)}><Plus size={16} />Adicionar perfil</Button> : undefined} /></div>
+      action={<div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>{!readOnly && <MonitoringAuthorization initialConnections={connections} authorized={authorization.data?.authorized === true} />} {!readOnly && canCreate ? <Button type="primary" icon={<Plus size={15} />} onClick={() => setAdding(true)}>Adicionar perfil</Button> : null}</div>} /></div>
     <DataTable<Registration> rowKey="username" columns={readOnly ? columns.filter(column => column.key !== 'actions') : columns} rows={rows} scrollWidth={1120} resetKey={`${search}:${status}`} rowLabel="perfis"
       onRow={profile => ({
         tabIndex: 0,
@@ -75,8 +80,8 @@ export function ProfilesTable({ profiles: initialProfiles, readOnly = false }: {
         },
       })}
       emptyText={<TableEmptyState filtered={!!search.trim() || status !== 'all'} title={search.trim() || status !== 'all' ? 'Nenhum perfil encontrado' : 'Adicione seu primeiro perfil'} description={search.trim() || status !== 'all' ? 'Tente outro nome ou limpe os filtros para ver todos os perfis.' : 'Acompanhe as métricas e as publicações dos perfis da sua marca em um só lugar.'} actionLabel={search.trim() || status !== 'all' ? 'Limpar filtros' : 'Adicionar perfil'} onAction={search.trim() || status !== 'all' ? () => { setSearch(''); setStatus('all'); } : !readOnly && canCreate ? () => setAdding(true) : undefined} />} />
-    <AppDrawer title="Adicionar perfil" size={480} open={adding} onClose={() => setAdding(false)} destroyOnHidden>
+    <Modal title="Adicionar perfil" width={480} centered footer={null} open={adding} onCancel={() => setAdding(false)} destroyOnHidden>
       <AddProfileForm onAdded={() => setAdding(false)} onCancel={() => setAdding(false)} />
-    </AppDrawer>
+    </Modal>
   </>;
 }

@@ -1,0 +1,4 @@
+.profileAvatar-loading{background:linear-gradient(100deg,var(--surface-tertiary) 25%,var(--surface-secondary) 45%,var(--surface-tertiary) 65%);background-size:220% 100%;animation:profile-photo-loading 1.4s linear infinite}
+.profileAvatar img{transition:opacity .12s ease}
+@keyframes profile-photo-loading{from{background-position:180% 0}to{background-position:-80% 0}}
+@media(prefers-reduced-motion:reduce){.profileAvatar-loading{animation:none}.profileAvatar img{transition:none}}

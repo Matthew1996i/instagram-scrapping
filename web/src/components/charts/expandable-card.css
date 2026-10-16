@@ -1,0 +1,40 @@
+.expandable-card{position:relative;min-width:0}
+.expandable-card>.expand-card-button{position:absolute;top:7px;right:7px;z-index:1;color:var(--text-secondary)}
+.expandable-card-content{min-width:0}
+.expandable-card .chart-heading,.expandable-card h3,.expandable-card .performance-heading{padding-right:24px}
+.chartCard.expandable-card{display:flex;flex-direction:column}
+.chartCard.expandable-card>.expandable-card-content{flex:1;display:flex;flex-direction:column;min-height:0}
+.expanded-chart-wrap{overflow:hidden;padding:0}
+.expanded-chart-modal{margin:0 8px;--dashboard-gap:12px}
+.expanded-chart-modal .ant-modal-body>.expandable-card-content{flex:1;display:flex;flex-direction:column;min-height:0}
+.expanded-chart-modal .chartArea,.expanded-chart-modal .demographic-bars{height:auto!important;flex:1;min-height:240px}
+.expanded-chart-modal .demographic-ranking{max-height:none;flex:1;min-height:0}
+.expanded-chart-modal .brazil-audience-map{flex:1;display:flex;flex-direction:column;min-height:0}
+.expanded-chart-modal .brazil-audience-map svg{flex:1;min-height:0;max-height:none}
+.expanded-chart-modal .demographic-location-grid,.expanded-chart-modal .demographic-detail-grid{flex:none}
+@media(max-width:650px){.expanded-chart-modal .ant-modal-container{padding:12px!important}}
+.expanded-chart-modal .ant-modal-body>.expandable-card-content{overflow:hidden}
+.expanded-chart-modal .expandable-card{display:flex;flex-direction:column;min-height:0;overflow:hidden}
+.expanded-chart-modal .expandable-card>.expandable-card-content{flex:1;display:flex;flex-direction:column;min-height:0;overflow:hidden}
+.expanded-chart-modal .chartArea,.expanded-chart-modal .demographic-bars{min-height:0!important}
+.expanded-chart-modal .brazil-audience-map{display:grid;grid-template-rows:minmax(0,1fr) auto;overflow:hidden}
+.expanded-chart-modal .brazil-audience-map svg{width:100%;height:100%;max-height:100%;min-height:0}
+.expanded-chart-modal .ant-modal-body>.expandable-card-content>.chart-heading h3{display:none}
+.expanded-chart-modal .ant-modal-body>.expandable-card-content>h3{display:none}
+.expanded-chart-modal .ant-modal-body>.expandable-card-content>.demographic-ranking-heading>h3{display:none}
+.expanded-chart-modal.meta-demographics{margin:0 8px}
+.expanded-chart-modal.meta-demographics .ant-modal-body>.expandable-card-content{display:flex;gap:12px}
+.expanded-chart-modal.meta-demographics .demographic-location-grid,.expanded-chart-modal.meta-demographics .demographic-detail-grid{flex:1;min-height:0;grid-template-columns:repeat(3,minmax(0,1fr))}
+.expanded-chart-modal.meta-demographics .demographic-heading{flex:none}
+
+.expanded-chart-modal.meta-demographics .demographic-heading>h3{display:none}
+.expanded-chart-modal.meta-demographics .demographic-heading{justify-content:flex-end}
+.expanded-chart-modal.meta-demographics .demographic-grid{flex:1;min-height:0;grid-template-columns:repeat(3,minmax(0,1fr));grid-template-rows:repeat(2,minmax(0,1fr));grid-auto-rows:auto}
+
+.expanded-chart-modal .ant-modal-container{height:calc(100dvh - 16px);max-height:calc(100dvh - 16px);box-sizing:border-box;overflow:hidden}
+.expanded-chart-modal .ant-modal-body{flex:1;min-height:0;overflow:hidden}
+.expanded-chart-modal .ant-modal-header{flex:none;margin-bottom:12px}
+.expanded-chart-modal .demographic-ranking{overflow:auto}
+.expanded-chart-modal.meta-demographics .demographic-heading{display:none}
+.demographic-modal-heading{display:flex;align-items:center;justify-content:space-between;gap:16px;padding-right:28px}
+.demographic-modal-heading h3{margin:0;font-size:14px}

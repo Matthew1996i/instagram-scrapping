@@ -10,6 +10,8 @@ export function canConfigure(workspace: Workspace | undefined, action: 'read' | 
   return !!workspace?.grants.some(g => g.profiles === null && (category ? g.permissions.includes(`configuration:${category}:${action}`) : ['groups', 'access-profiles', 'users'].some(c => g.permissions.includes(`configuration:${c}:${action}`))));
 }
 export function canManage(workspace?: Workspace) { return canConfigure(workspace, 'read'); }
+export const canConnectAction = (workspace: Workspace | undefined, action: 'read' | 'create' | 'update' | 'delete') =>
+  !!workspace?.grants.some(grant => grant.profiles === null && grant.permissions.includes(`connections:${action}`));
 export function canViewBrand(workspace?: Workspace) {
   return !!workspace?.grants.some(grant => grant.profiles === null &&
     (grant.permissions.includes('brand:view') || grant.permissions.includes('brand:manage')));

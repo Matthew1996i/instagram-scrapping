@@ -15,7 +15,7 @@
 .profiles-toolbar .table-toolbar .table-toolbar-search.ant-input-affix-wrapper,
 .profiles-toolbar .table-toolbar .table-toolbar-filter.ant-select { height: 32px; font-size: 11px; }
 .profiles-toolbar .table-toolbar-action .ant-btn,
-.profiles-toolbar .table-toolbar-action > button { height: 32px; min-height: 32px; padding: 4px 10px; font-size: 11px; }
+.profiles-toolbar .table-toolbar-action > button { height: 32px; min-height: 32px; padding: 4px 10px; font-family: inherit; font-size: 11px; font-weight: 400; line-height: 16px; }
 .workspace-paper-tabs .profiles-toolbar .table-toolbar { padding: 0; }
 .workspace-settings .workspace-paper-tabs [role="tabpanel"]:focus-visible { outline: none; box-shadow: none; }
 .workspace-settings .workspace-paper-tabs.ant-tabs-card > .ant-tabs-nav .ant-tabs-tab { min-height: 32px; padding: 6px 12px; line-height: 18px; }

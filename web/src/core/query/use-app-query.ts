@@ -6,7 +6,7 @@ import { checkedActionResult, invalidateDomains, queryKeys, type QueryDomain } f
 export const useAppQuery = <Data,>(domain: QueryDomain, parts: readonly unknown[], queryFn: () => Promise<Data>,
   options: Omit<UseQueryOptions<Data, Error>, 'queryKey' | 'queryFn'> = {}) => {
   const scope = useQueryScope();
-  return useQuery({ ...options, queryKey: queryKeys.resource(scope, domain, parts), queryFn });
+  return useQuery({ ...options, queryKey: queryKeys.resource(scope, domain, parts), queryFn: () => queryFn() });
 };
 export const useAppMutation = <Result, Variables = void>(domain: QueryDomain, mutationFn: (variables: Variables) => Promise<Result>,
   invalidates: readonly QueryDomain[] = [domain]) => {

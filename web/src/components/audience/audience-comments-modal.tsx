@@ -19,7 +19,7 @@ export function AudienceCommentsModal({ username, from, to, cell, weekday, onClo
   username: string; from: string; to: string; cell: AudienceCell; weekday: string; refreshKey: number; source?: string; periodData?: ProfileAudience; onClose: () => void;
 }) {
   const key = `${source}:${username}:${from}:${to}:${cell.day}:${cell.hour}`;
-  const loaded = useMemo(() => loadedCellData(periodData, cell), [periodData, cell.day, cell.hour]);
+  const loaded = useMemo(() => loadedCellData(periodData, cell, source.startsWith('meta:')), [periodData, cell.day, cell.hour, source]);
   const query = useAppQuery('profiles', ['cell-comments', username, from, to, cell.day, cell.hour, source],
     () => readCellComments(username, from, to, cell, 1), { enabled: !loaded });
   const comments = loaded ?? query.data ?? null;

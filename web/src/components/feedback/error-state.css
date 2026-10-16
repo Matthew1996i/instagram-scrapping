@@ -14,3 +14,5 @@
 .error-state-secondary:hover { background: var(--surface, #fff); color: var(--text-primary, #111210); }
 .error-state-actions :focus-visible, .error-state-brand:focus-visible { outline: 2px solid var(--accent, #649e32); outline-offset: 3px; }
 @media(max-width:600px) { .error-state-brand { top: 20px; left: 20px; } .error-state { padding-left: 20px; padding-right: 20px; } }
+.app-shell .error-state-page{min-height:calc(100dvh - 110px);padding:32px 20px;border-radius:10px}
+.app-shell .error-state-brand{display:none}

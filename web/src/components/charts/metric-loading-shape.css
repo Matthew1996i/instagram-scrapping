@@ -1,0 +1,9 @@
+.metric-loading-shape{width:100%;height:100%;min-height:0;flex:1;overflow:hidden;animation:metric-loading-pulse 1.5s ease-in-out infinite}
+.metric-loading-shape svg{display:block;width:100%;height:100%;fill:var(--surface-tertiary);stroke:var(--border)}
+.metric-loading-map svg{stroke:var(--surface);stroke-width:1}
+.metric-loading-table{display:flex;flex-direction:column;width:100%;height:100%;justify-content:space-between}
+.metric-loading-row{display:grid;grid-template-columns:minmax(0,1fr) 50px 50px;align-items:center;gap:12px;min-height:32px;border-bottom:1px solid var(--border)}
+.metric-loading-row i{height:7px;width:70%;border-radius:3px;background:var(--surface-tertiary)}
+.metric-loading-table-head{background:var(--surface-secondary)}
+@keyframes metric-loading-pulse{0%,100%{opacity:1}50%{opacity:.45}}
+@media(prefers-reduced-motion:reduce){.metric-loading-shape{animation:none}}

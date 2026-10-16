@@ -12,7 +12,7 @@ import { canConfigure, type Management, type Role } from '@/services/workspaces/
 export const RoleManager = ({ data, save, busy }: { data: Management; busy: boolean; save: (resource: string, method: string, id: string | undefined, input: unknown) => Promise<boolean> }) => {
   const [item, setItem] = useState<Role>();
   const [search, setSearch] = useState(''), [filter, setFilter] = useState('all');
-  const areas: Record<string, string> = { profiles: 'Perfis e métricas', analysis: 'Análises', brand: 'Marca', configuration: 'Configurações' };
+  const areas: Record<string, string> = { profiles: 'Perfis e métricas', analysis: 'Análises', brand: 'Marca', connections: 'Conexões do Instagram', configuration: 'Configurações' };
   const configurationAreas = { workspace: 'Workspace', groups: 'Grupos', 'access-profiles': 'Permissões', users: 'Usuários e convites' };
   const leaves = (prefix: string) => Object.entries(data.permissions).filter(([key]) => key.startsWith(prefix)).map(([key, description]) => ({ key, title: <span className="permission-tree-label">{description}</span> }));
   const tree = Object.entries(areas).map(([area, title]) => ({ key: `area:${area}`, title, children: area === 'configuration' ? Object.entries(configurationAreas).map(([category, label]) => ({ key: `category:${category}`, title: label, children: leaves(`configuration:${category}:`) })) : leaves(`${area}:`) }));

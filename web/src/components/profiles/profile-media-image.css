@@ -1,0 +1,5 @@
+.profile-media-image{display:inline-flex;position:relative;overflow:hidden;flex:none;background:var(--surface-tertiary)}
+.profile-media-image-loading{background:linear-gradient(100deg,var(--surface-tertiary) 25%,var(--surface-secondary) 45%,var(--surface-tertiary) 65%);background-size:220% 100%;animation:profile-photo-loading 1.4s linear infinite}
+.profile-media-image img{transition:opacity .12s ease}
+.profile-media-image-fallback{display:flex;align-items:center;justify-content:center;width:100%;height:100%;color:var(--text-muted)}
+@media(prefers-reduced-motion:reduce){.profile-media-image-loading{animation:none}.profile-media-image img{transition:none}}

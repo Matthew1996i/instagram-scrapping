@@ -1,6 +1,8 @@
 import { PageFrame as AppShell } from '@/components/layout/page-frame';
-import { ProfilesTable } from '@/components/profiles/profiles-table';
-import { listProfiles } from '@/services/profiles/profiles.service';
+import { ConnectedProfilesTable } from '@/components/profiles/connected-profiles-table';
+import { listConnectedProfiles } from '@/services/connections/connections.service';
+import type { ConnectedProfile } from '@/services/connections/connections.types';
+import { unstable_rethrow } from 'next/navigation';
 import { serverQuery } from '@/core/query/server-query';
 
 export const metadata = { title: 'Seus perfis' };
@@ -8,11 +10,13 @@ export const metadata = { title: 'Seus perfis' };
 export const dynamic = 'force-dynamic';
 
 export default async function Home() {
-  const profiles = await serverQuery('profiles', ['list'], listProfiles);
+  let profiles: ConnectedProfile[] = [], initialError: string | undefined;
+  try { profiles = await serverQuery('profiles', ['connected'], listConnectedProfiles); }
+  catch (error) { unstable_rethrow(error); initialError = error instanceof Error ? error.message : 'Não foi possível carregar os perfis conectados.'; }
   const heading = <div className="home-topbar-heading"><h1>Seus perfis</h1>
-      <p>Acompanhe a evolução de cada perfil em um só lugar.</p>
+      <p>Acompanhe as contas autorizadas na integração do Instagram.</p>
     </div>;
   return <AppShell heading={heading}><div className="shell profilesShell">
-    <ProfilesTable profiles={profiles} readOnly={process.env.API_READ_ONLY === 'true'} />
+    <ConnectedProfilesTable profiles={profiles} initialError={initialError} />
   </div></AppShell>;
 }

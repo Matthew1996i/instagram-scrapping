@@ -1,0 +1,12 @@
+.profile-lookup-status{margin-top:12px;min-height:40px}
+.profile-lookup-hint{font-size:12px;color:var(--text-secondary);margin:0}
+.profile-lookup-loading{display:flex;align-items:center;gap:10px;font-size:12px;color:var(--text-secondary);padding:12px 0}
+.profile-lookup-card{display:flex;gap:12px;padding:16px;border:1px solid var(--border);border-radius:8px;background:var(--surface)}
+.profile-lookup-card>.profileAvatar{width:56px;height:56px;flex-shrink:0}
+.profile-lookup-card>div{min-width:0;flex:1}
+.profile-lookup-card strong,.profile-lookup-card span,.profile-lookup-card small{display:block;overflow-wrap:anywhere}
+.profile-lookup-card strong{font-size:14px}
+.profile-lookup-card span{font-size:12px;margin-top:2px;color:var(--text-secondary)}
+.profile-lookup-card small{font-size:11px;margin-top:6px;color:var(--text-secondary)}
+.profile-lookup-card p{font-size:12px;color:var(--text-secondary);margin:8px 0 0;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.profile-lookup-card>svg{color:#4c8437;flex-shrink:0;margin-top:2px}
